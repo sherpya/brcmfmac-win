@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>Wi-Fi LAN speed test</title>
+<style type="text/css">
+body { background:#f6f7f8; color:#152e40; font:16px Tahoma,sans-serif; margin:32px; }
+h1 { font-size:26px; }
+table { border-collapse:collapse; margin:20px 0; width:340px; background:white; }
+th,td { text-align:left; border:1px solid #bdc9ce; padding:12px; }
+td { text-align:right; }
+button { font:inherit; padding:6px 16px; }
+</style></head>
+<body>
+<h1>Wi-Fi LAN speed test</h1>
+<p>Measure download and upload between this browser and the Linux host.</p>
+<table summary="Single-stream throughput in megabits per second">
+<tr><th scope="row">Download</th><td id="download">Ready</td></tr>
+<tr><th scope="row">Upload</th><td id="upload">Ready</td></tr>
+</table>
+<button id="start" type="button" onclick="startTest()">Start test</button>
+<p id="status"></p>
+<script type="text/javascript">
+function element(id)
+{
+    return document.getElementById(id);
+}
+function show(id, text)
+{
+    element(id).innerText = text;
+}
+function startTest()
+{
+    var started = new Date().getTime(), serial = 0, payload = "x";
+    element("start").disabled = true;
+    show("download", "Running");
+    show("upload", "Waiting");
+    function measure(direction)
+    {
+        var size = 262144, total = 0, elapsed = 0;
+        var downloading = direction === "download";
+        show("status", downloading ? "Receiving data..." : "Sending data...");
+        function transfer()
+        {
+            var xhr, timer, begin, body = null, finished = false;
+            function fail(message)
+            {
+                if (finished) {
+                    return;
+                }
+                finished = true;
+                window.clearTimeout(timer);
+                if (xhr) {
+                    xhr.abort();
+                }
+                show(direction, "Failed");
+                show("status", message);
+                element("start").disabled = false;
+            }
+            try {
+                xhr = window.XMLHttpRequest ? new XMLHttpRequest() : new ActiveXObject("Microsoft.XMLHTTP");
+                xhr.open(downloading ? "GET" : "POST",
+                         "/" + direction + "?bytes=" + size + "&run=" + started + "-" + (++serial), true);
+                if (!downloading) {
+                    while (payload.length < size) {
+                        payload += payload;
+                    }
+                    body = payload.substring(0, size);
+                    xhr.setRequestHeader("Content-Type", "text/plain; charset=us-ascii");
+                }
+                xhr.onreadystatechange = function() {
+                    if (finished || xhr.readyState !== 4) {
+                        return;
+                    }
+                    var end = new Date().getTime();
+                    try {
+                        if (xhr.status !== 200 ||
+                            (downloading ? xhr.responseText.length : Number(xhr.responseText)) !== size) {
+                            fail("The transfer was incomplete.");
+                            return;
+                        }
+                    } catch (e) {
+                        fail("The connection was interrupted.");
+                        return;
+                    }
+                    finished = true;
+                    window.clearTimeout(timer);
+                    var duration = Math.max(1, end - begin);
+                    total += size;
+                    elapsed += duration;
+                    show(direction, (total * 8 / (elapsed * 1000)).toFixed(2) + " Mbit/s");
+                    if (elapsed < 6000) {
+                        if (duration < 500) {
+                            size = Math.min(4194304, size * 2);
+                        }
+                        if (duration > 2000) {
+                            size = Math.max(65536, size / 2);
+                        }
+                        window.setTimeout(transfer, 0);
+                    } else if (downloading) {
+                        measure("upload");
+                    } else {
+                        show("status", "Complete.");
+                        element("start").disabled = false;
+                    }
+                };
+                timer = window.setTimeout(function() {
+                    fail("The request timed out.");
+                }, 45000);
+                begin = new Date().getTime();
+                xhr.send(body);
+            } catch (e) {
+                fail("The browser could not send the request.");
+            }
+        }
+        transfer();
+    }
+    measure("download");
+}
+</script>
+</body></html>

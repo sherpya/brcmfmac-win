@@ -1,0 +1,7 @@
+/build/
+/out/
+/tracing/
+/.serena/
+.ruff_cache/
+*.log
+__pycache__/

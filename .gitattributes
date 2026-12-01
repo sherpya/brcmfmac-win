@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.bin binary
+# The firmware package verifies the upstream license byte for byte.
+packaging/firmware/LICENCE.broadcom_bcm43xx -text whitespace=-blank-at-eof

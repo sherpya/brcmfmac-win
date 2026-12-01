@@ -1,0 +1,4 @@
+; The MinGW i686 import library decorates this varargs function as stdcall.
+LIBRARY ndis.sys
+EXPORTS
+    NdisWriteErrorLogEntry

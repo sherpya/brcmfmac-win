@@ -1,0 +1,11 @@
+BCM43143 USB firmware
+Copyright Broadcom Corporation.
+
+brcmfmac43143.bin is distributed unmodified for use with the Broadcom BCM43143.
+The accompanying LICENCE.broadcom_bcm43xx contains the firmware license.
+
+Source: linux-firmware, release 20250211
+Commit: 5bc5868b7ee5a243abdd73cfcd3bbf7166f4f42f
+Path: brcm/brcmfmac43143.bin
+URL: https://gitlab.com/kernel-firmware/linux-firmware/-/tree/5bc5868b7ee5a243abdd73cfcd3bbf7166f4f42f
+SHA-256: a0ace23094652c3aa3bcd480906b1a769d0169afcc3b5f074b187a30d8617e03
