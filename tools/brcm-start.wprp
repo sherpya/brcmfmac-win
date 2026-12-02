@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: ISC -->
+<WindowsPerformanceRecorder Version="1.0">
+  <Profiles>
+    <EventCollector Id="StartCollector" Name="BCM43143 startup">
+      <BufferSize Value="64"/>
+      <Buffers Value="32"/>
+    </EventCollector>
+    <EventProvider Id="BrcmWdi" Name="4c6069f2-924e-419a-88ee-b5f0c3e76569"
+                   Level="5" NonPagedMemory="true"/>
+    <EventProvider Id="KernelPnP" Name="9c205a39-1250-487d-abd7-e831c6290539"
+                   Level="4" NonPagedMemory="true"/>
+    <Profile Id="BrcmStart.Verbose.File" Name="BrcmStart"
+             Description="BCM43143 WDI initialization and Windows Plug and Play"
+             LoggingMode="File" DetailLevel="Verbose">
+      <Collectors>
+        <EventCollectorId Value="StartCollector">
+          <EventProviders>
+            <EventProviderId Value="BrcmWdi"/>
+            <EventProviderId Value="KernelPnP"/>
+          </EventProviders>
+        </EventCollectorId>
+      </Collectors>
+    </Profile>
+  </Profiles>
+</WindowsPerformanceRecorder>

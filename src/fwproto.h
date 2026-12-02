@@ -17,6 +17,7 @@ enum brcm_cmd {
     BRCMF_C_GET_SSID = 25,
     BRCMF_C_SET_SSID = 26,
     BRCMF_C_GET_CHANNEL = 29,
+    BRCMF_C_GET_RADIO = 37,
     BRCMF_C_SET_RADIO = 38,
     BRCMF_C_DISASSOC = 52,
     BRCMF_C_GET_BCNPRD = 75,
@@ -28,6 +29,10 @@ enum brcm_cmd {
     BRCMF_C_GET_VAR = 262,
     BRCMF_C_SET_VAR = 263
 };
+
+#define BRCMF_RADIO_SW_DISABLE 1UL
+#define BRCMF_RADIO_MPC_DISABLE 4UL
+#define BRCMF_BCME_RADIOOFF (-9)
 
 enum brcm_event {
     BRCMF_E_SET_SSID = 0,

@@ -9,6 +9,9 @@ struct brcm_usb_boot_info {
     ULONG chip, firmware_bytes, writes;
 };
 void brcm_usb_boot_info(const struct brcm_usb *usb, struct brcm_usb_boot_info *info);
+#ifdef BRCMF_WDI
+void brcm_trace_tx_recovery(const char *stage, ULONG requested_bytes, NTSTATUS status);
+#endif
 
 /* PASSIVE_LEVEL. The NDIS wrapper owns lower for the adapter's lifetime. */
 /* firmware_directory is a borrowed Driver Store directory during open.

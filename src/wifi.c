@@ -216,6 +216,52 @@ NTSTATUS brcm_wifi_tx_signals(struct brcm_wifi *w, ULONG flags)
     return var_u32(w, "tlv", flags);
 }
 
+static NTSTATUS enable_station(struct brcm_wifi *w)
+{
+    ULONG radio = 0, mpc = 0;
+    NTSTATUS query, status;
+    LONG firmware_status;
+
+    status = set_u32(w, BRCMF_C_UP, 0);
+    if (NT_SUCCESS(status))
+        return set_u32(w, BRCMF_C_SET_RADIO, BRCMF_RADIO_SW_DISABLE << 16);
+    if (status != STATUS_UNSUCCESSFUL || !(w->ctl.flags & 1))
+        return status;
+
+    /* A powered dongle can retain both software RF-off and MPC across opens. */
+    firmware_status = (LONG)w->ctl.status;
+    query = get_cmd(w, BRCMF_C_GET_RADIO, &radio, sizeof(radio));
+#ifdef BRCMF_WDI
+    brcm_trace_up_rejected(firmware_status, query, radio);
+#else
+    DbgPrint("brcmfmac: UP rejected (%ld), GET_RADIO 0x%08lx mask 0x%lx\n", firmware_status, (ULONG)query, radio);
+#endif
+    if (!NT_SUCCESS(query))
+        return query;
+    if (firmware_status != BRCMF_BCME_RADIOOFF || !radio ||
+        (radio & ~(BRCMF_RADIO_SW_DISABLE | BRCMF_RADIO_MPC_DISABLE)))
+        return status;
+
+    /* MPC is firmware policy. Temporarily wake it through its iovar, then
+     * restore its previous setting even if the single UP retry fails. */
+    if (radio & BRCMF_RADIO_MPC_DISABLE) {
+        status = iovar(w, FALSE, "mpc", &mpc, sizeof(mpc));
+        if (!NT_SUCCESS(status))
+            return status;
+    }
+    status = mpc ? var_u32(w, "mpc", 0) : STATUS_SUCCESS;
+    if (NT_SUCCESS(status) && (radio & BRCMF_RADIO_SW_DISABLE))
+        status = set_u32(w, BRCMF_C_SET_RADIO, BRCMF_RADIO_SW_DISABLE << 16);
+    if (NT_SUCCESS(status))
+        status = set_u32(w, BRCMF_C_UP, 0);
+    if (mpc) {
+        NTSTATUS restore = var_u32(w, "mpc", mpc);
+        if (NT_SUCCESS(status))
+            status = restore;
+    }
+    return status;
+}
+
 static NTSTATUS configure_station(struct brcm_wifi *w)
 {
     static const UCHAR events[] = {BRCMF_E_SET_SSID,     BRCMF_E_DEAUTH, BRCMF_E_DEAUTH_IND,
@@ -232,10 +278,7 @@ static NTSTATUS configure_station(struct brcm_wifi *w)
     status = iovar(w, TRUE, "event_msgs", mask, sizeof(mask));
     if (!NT_SUCCESS(status))
         return status;
-    status = set_u32(w, BRCMF_C_UP, 0);
-    if (!NT_SUCCESS(status))
-        return status;
-    status = set_u32(w, BRCMF_C_SET_RADIO, 1UL << 16);
+    status = enable_station(w);
     if (!NT_SUCCESS(status))
         return status;
     w->radio_off = FALSE;
@@ -415,7 +458,7 @@ NTSTATUS brcm_wifi_radio(struct brcm_wifi *w, BOOLEAN off)
     NTSTATUS status;
     if (w->radio_off == off)
         return STATUS_SUCCESS;
-    status = set_u32(w, BRCMF_C_SET_RADIO, (1UL << 16) | off);
+    status = set_u32(w, BRCMF_C_SET_RADIO, (BRCMF_RADIO_SW_DISABLE << 16) | off);
     if (NT_SUCCESS(status))
         w->radio_off = off;
     return status;

@@ -2,19 +2,19 @@
 #include "scan.h"
 #include "adapter.h"
 
-/* A single PASSIVE_LEVEL caller owns bulk IN for the duration of this scan.
- * Bound each read so cancellation does not depend on firmware sending a final event. */
-NTSTATUS brcm_scan_run(struct adapter *a, BOOLEAN passive,
-                       const UCHAR *ssid, UCHAR ssid_length, volatile LONG *cancelled,
-                       brcm_bss_visitor *visit, void *context)
+/* The worker consumes queued bulk IN packets and checks for cancellation between reads. */
+NTSTATUS brcm_scan_run(struct command *c, BOOLEAN passive, const UCHAR *ssid, UCHAR ssid_length,
+                       brcm_bss_visitor *visit)
 {
+    struct adapter *a = c->adapter;
     const ULONGLONG deadline = KeQueryInterruptTime() + 15ULL * 10000000;
     NTSTATUS status = brcm_wifi_scan(a->wifi, passive, ssid, ssid_length);
+    brcm_trace_scan(c, "FirmwareRequestReturned", status);
     if (!NT_SUCCESS(status))
         return status;
     for (;;) {
         int unused;
-        if (InterlockedCompareExchange(cancelled, 0, 0)) {
+        if (InterlockedCompareExchange(&c->cancelled, 0, 0)) {
             status = STATUS_CANCELLED;
             break;
         }
@@ -31,8 +31,9 @@ NTSTATUS brcm_scan_run(struct adapter *a, BOOLEAN passive,
         if (status != STATUS_PENDING)
             break;
     }
+    brcm_trace_scan(c, "ScanWaitEnded", status);
     if (NT_SUCCESS(status))
-        status = brcm_wifi_visit_bss(a->wifi, visit, context);
+        status = brcm_wifi_visit_bss(a->wifi, visit, c);
     else
         brcm_wifi_end_scan(a->wifi);
     return status;

@@ -34,6 +34,7 @@ struct brcm_usb {
     UCHAR interface_number;
     USBD_PIPE_HANDLE rx, tx;
     USHORT tx_packet_size;
+    BOOLEAN tx_timeout_reset; /* Protected by tx_mutex after firmware boot. */
     /* Resident staging for short control transfers during initialization. */
     union {
         USB_CONFIGURATION_DESCRIPTOR config;
@@ -143,6 +144,22 @@ NTSTATUS brcm_usb_control(struct brcm_usb *usb, BOOLEAN read, PVOID buffer, ULON
     return control(usb, URB_FUNCTION_CLASS_INTERFACE, read ? 1 : 0, read, buffer, length, actual);
 }
 
+static NTSTATUS reset_pipe(struct brcm_usb *usb, PURB urb, USBD_PIPE_HANDLE pipe)
+{
+    RtlZeroMemory(urb, sizeof(*urb));
+    urb->UrbHeader.Function = URB_FUNCTION_RESET_PIPE;
+    urb->UrbHeader.Length = sizeof(struct _URB_PIPE_REQUEST);
+    urb->UrbPipeRequest.PipeHandle = pipe;
+    return submit(usb, urb, USB_TIMEOUT_MS, FALSE);
+}
+
+#ifndef BRCMF_WDI
+static void brcm_trace_tx_recovery(const char *stage, ULONG requested_bytes, NTSTATUS status)
+{
+    DbgPrint("brcmfmac: bulk OUT %s (%lu bytes, status 0x%08lx)\n", stage, requested_bytes, (ULONG)status);
+}
+#endif
+
 static NTSTATUS bulk(struct brcm_usb *usb, BOOLEAN read, PVOID buffer, ULONG length, PULONG actual, ULONG timeout_ms)
 {
     PURB urb = alloc_zero(sizeof(*urb));
@@ -162,12 +179,17 @@ static NTSTATUS bulk(struct brcm_usb *usb, BOOLEAN read, PVOID buffer, ULONG len
             status = STATUS_DEVICE_DATA_ERROR;
         else
             *actual = size;
+    } else if (!read && status == STATUS_IO_TIMEOUT && usb->boot_info.chip == POSTBOOT_ID) {
+        /* submit has drained the cancelled IRP. tx_mutex excludes the next
+         * write until the reset completes, including a terminating ZLP. */
+        if (!usb->tx_timeout_reset && !KeReadStateEvent(&usb->stop)) {
+            NTSTATUS reset_status;
+            usb->tx_timeout_reset = TRUE;
+            reset_status = reset_pipe(usb, urb, pipe);
+            brcm_trace_tx_recovery("EndpointReset", length, reset_status);
+        }
     } else if (urb->UrbHeader.Status == USBD_STATUS_STALL_PID || urb->UrbHeader.Status == USBD_STATUS_ENDPOINT_HALTED) {
-        RtlZeroMemory(urb, sizeof(*urb));
-        urb->UrbHeader.Function = URB_FUNCTION_RESET_PIPE;
-        urb->UrbHeader.Length = sizeof(struct _URB_PIPE_REQUEST);
-        urb->UrbPipeRequest.PipeHandle = pipe;
-        submit(usb, urb, USB_TIMEOUT_MS, FALSE);
+        reset_pipe(usb, urb, pipe);
     }
     ExFreePool(urb);
     return status;
@@ -192,6 +214,10 @@ NTSTATUS brcm_usb_bulk(struct brcm_usb *usb, BOOLEAN read, PVOID buffer, ULONG l
         status = bulk(usb, FALSE, NULL, 0, &ignored, USB_TIMEOUT_MS);
         if (!NT_SUCCESS(status))
             *actual = 0;
+    }
+    if (usb->tx_timeout_reset && NT_SUCCESS(status)) {
+        usb->tx_timeout_reset = FALSE;
+        brcm_trace_tx_recovery("WriteResumed", length, status);
     }
     KeReleaseMutex(&usb->tx_mutex, FALSE);
     return status;

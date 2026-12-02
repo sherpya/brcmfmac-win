@@ -208,8 +208,11 @@ USB instance started on the same driver (PnP event 410,
 problem code 0). Windows enumerated the station under a different WLAN interface GUID,
 which had no profile for the test AP. A subsequent scan listed 24 networks, including
 the test SSID. Check the USB instance and WLAN interface before and after a replug
-to detect a change of identity. This VM does not expose a sleep state. Windows 11 hardware
-acceptance is pending.
+to detect a change of identity. This VM does not expose a sleep state. On Windows 11 build
+26300.10075 the WDI driver subsequently passed the radio switch, WPA2-Personal and DHCP tests.
+The tester subsequently completed three consecutive LAN download and upload tests after
+updating to 0.2.3.7. The per-run rates and USB trace coverage are recorded in the
+[Windows 11 hardware results](README.md#windows-11-hardware-results).
 
 Use the same physical dongle and a known 2.4 GHz WPA2-Personal/AES AP. The rows below are proposed tests for
 each new target. Record the OS build, USB controller and driver version, firmware digest and client version

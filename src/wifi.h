@@ -7,6 +7,10 @@
 struct brcm_usb;
 struct brcm_wifi;
 
+#ifdef BRCMF_WDI
+void brcm_trace_up_rejected(LONG firmware_status, NTSTATUS query_status, ULONG radio_mask);
+#endif
+
 /* The command worker serializes open, OIDs and filter updates at PASSIVE_LEVEL.
  * A separate PASSIVE_LEVEL worker owns RX. Stop both workers before close. */
 NTSTATUS brcm_wifi_open(struct brcm_usb *usb, struct brcm_wifi **out, UCHAR mac[6]);

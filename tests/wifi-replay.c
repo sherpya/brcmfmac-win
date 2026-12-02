@@ -74,6 +74,9 @@ struct brcm_usb {
     UCHAR rsn[40];
     struct brcm_pmk_list pmkids;
     BOOLEAN stale_once, deny_next, fixed_assoc_fields;
+    ULONG radio_mask, up_count, radio_queries, radio_writes;
+    ULONG mpc, mpc_reads, mpc_writes;
+    BOOLEAN reject_up;
 };
 
 NTSTATUS brcm_usb_control(struct brcm_usb *usb, BOOLEAN read, PVOID buffer, ULONG length, PULONG actual)
@@ -119,7 +122,30 @@ NTSTATUS brcm_usb_control(struct brcm_usb *usb, BOOLEAN read, PVOID buffer, ULON
             usb->deny_next = FALSE;
         }
         memset(msg->payload, 0, length - BCDC_HEADER_SIZE);
-        if (msg->cmd == BRCMF_C_GET_VAR && !strcmp((char *)usb->sent.payload, "cur_etheraddr")) {
+        if (msg->cmd == BRCMF_C_UP) {
+            ++usb->up_count;
+            if (usb->radio_mask || usb->reject_up) {
+                msg->flags |= 1;
+                msg->status = usb->radio_mask ? (ULONG)BRCMF_BCME_RADIOOFF : (ULONG)-1;
+            }
+        } else if (msg->cmd == BRCMF_C_GET_RADIO) {
+            ++usb->radio_queries;
+            memcpy(msg->payload, &usb->radio_mask, sizeof(usb->radio_mask));
+        } else if (msg->cmd == BRCMF_C_SET_RADIO) {
+            ULONG value = get_le32(usb->sent.payload);
+            ULONG mask = value >> 16;
+            ++usb->radio_writes;
+            assert(mask == BRCMF_RADIO_SW_DISABLE);
+            usb->radio_mask = (usb->radio_mask & ~mask) | (value & mask);
+        } else if (msg->cmd == BRCMF_C_GET_VAR && !strcmp((char *)usb->sent.payload, "mpc")) {
+            ++usb->mpc_reads;
+            memcpy(msg->payload, &usb->mpc, sizeof(usb->mpc));
+        } else if (msg->cmd == BRCMF_C_SET_VAR && !strcmp((char *)usb->sent.payload, "mpc")) {
+            ++usb->mpc_writes;
+            usb->mpc = get_le32(usb->sent.payload + sizeof("mpc"));
+            if (!usb->mpc)
+                usb->radio_mask &= ~BRCMF_RADIO_MPC_DISABLE;
+        } else if (msg->cmd == BRCMF_C_GET_VAR && !strcmp((char *)usb->sent.payload, "cur_etheraddr")) {
             memcpy(msg->payload, mac, 6);
             *actual = BCDC_HEADER_SIZE + 6;
         } else if (msg->cmd == BRCMF_C_GET_VAR && !strcmp((char *)usb->sent.payload, "assoc_info")) {
@@ -232,6 +258,29 @@ static NTSTATUS check_bss(void *context, const UCHAR bssid[6], ULONG khz, LONG r
     return STATUS_SUCCESS;
 }
 
+static void check_station_up(ULONG mask, BOOLEAN reject_up, NTSTATUS expected, ULONG ups, ULONG writes)
+{
+    struct brcm_usb usb = {0};
+    struct brcm_wifi *w = NULL;
+    UCHAR mac[6];
+    usb.radio_mask = mask;
+    usb.mpc = 1;
+    usb.reject_up = reject_up;
+    assert(brcm_wifi_open(&usb, &w, mac) == expected);
+    assert(usb.up_count == ups && usb.radio_writes == writes);
+    assert(usb.radio_queries == (ULONG)!!(mask || reject_up));
+    if (mask == 4 || mask == 5) {
+        assert(usb.mpc_reads == 1 && usb.mpc_writes == 2);
+        assert(usb.radio_mask == 0);
+    } else {
+        assert(!usb.mpc_reads && !usb.mpc_writes);
+        assert(usb.radio_mask == (writes ? (mask & ~BRCMF_RADIO_SW_DISABLE) : mask));
+    }
+    assert(usb.mpc == 1);
+    assert((w != NULL) == NT_SUCCESS(expected));
+    brcm_wifi_close(w);
+}
+
 int main(void)
 {
     struct brcm_usb usb = {0};
@@ -245,6 +294,17 @@ int main(void)
     NDIS_802_11_SSID ssid = {4, "test"};
     NDIS_802_11_KEY *key = (NDIS_802_11_KEY *)out;
 
+    check_station_up(0, FALSE, STATUS_SUCCESS, 1, 1);
+    check_station_up(1, FALSE, STATUS_SUCCESS, 2, 1);
+    check_station_up(2, FALSE, STATUS_UNSUCCESSFUL, 1, 0);
+    check_station_up(3, FALSE, STATUS_UNSUCCESSFUL, 1, 0);
+    check_station_up(4, FALSE, STATUS_SUCCESS, 2, 0);
+    check_station_up(5, FALSE, STATUS_SUCCESS, 2, 1);
+    check_station_up(5, TRUE, STATUS_UNSUCCESSFUL, 2, 1);
+    check_station_up(7, FALSE, STATUS_UNSUCCESSFUL, 1, 0);
+    check_station_up(13, FALSE, STATUS_UNSUCCESSFUL, 1, 0);
+    check_station_up(0, TRUE, STATUS_UNSUCCESSFUL, 1, 0);
+    check_station_up(1, TRUE, STATUS_UNSUCCESSFUL, 2, 1);
     usb.stale_once = TRUE;
     assert(NT_SUCCESS(brcm_wifi_open(&usb, &w, mac)) && mac[0] == 2 && mac[5] == 5);
     assert(brcm_wifi_oid(w, TRUE, OID_802_11_BSSID_LIST_SCAN, NULL, 0, &used, &needed) == 0);

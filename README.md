@@ -1,6 +1,6 @@
 # brcmfmac-win
 
-Wireless drivers for the Broadcom BCM43143 USB FullMAC adapter (`USB\VID_0A5C&PID_BD1E`). A cold adapter identifies itself as **Remote Download Wireless Adapter**. The project includes an NDIS 5.1 miniport for XP and an x64 WDI miniport tested on Windows 10 22H2. The same WDI build can be tested on Windows 11 x64. [Windows 10 and 11 installation](#windows-10-and-windows-11) · [XP installation](#install-on-xp)
+Wireless drivers for the Broadcom BCM43143 USB FullMAC adapter (`USB\VID_0A5C&PID_BD1E`). A cold adapter identifies itself as **Remote Download Wireless Adapter**. The project includes an NDIS 5.1 miniport for XP and an x64 WDI miniport tested on Windows 10 22H2 and Windows 11 build 26300.10075. [Windows 10 and 11 installation](#windows-10-and-windows-11) · [XP installation](#install-on-xp)
 
 The XP interface is designed for Wireless Zero Configuration in infrastructure mode on 2.4 GHz. It implements open networks and WPA2 with AES-CCMP. XP handles Personal or 802.1X authentication and the four-way handshake, then sends the resulting keys to the miniport. The driver implements network scans, link indications, signal and link-rate queries, and Ethernet packet delivery over USB. See **Validation** for the test coverage.
 
@@ -41,6 +41,12 @@ If XP sees a WPA2-Personal network but waits for network availability, check tha
 
 ## Validation
 
+XP version 0.1.1.1 retries station startup once when the firmware reports a recoverable
+radio-off state. A bulk OUT timeout after firmware startup triggers one endpoint reset per
+outage. A successful subsequent write rearms recovery. NDIS packet and error counters
+remain available while the USB worker is busy. Hardware testing of these changes on XP
+is pending.
+
 | Test | Result |
 | --- | --- |
 | Cold start in XP SP3 x86, physical BCM43143 through QEMU EHCI | Windows installed the INF, transferred 397312 firmware bytes in 265 USB writes, received the postboot response and reported Device Manager problem code 0. |
@@ -70,7 +76,7 @@ The driver source uses the ISC license. The 397312-byte firmware is included unm
 
 ## Windows 10 and Windows 11
 
-Build and test-sign the WDI driver once, then use the same package on both x64 test guests. Windows 10 22H2 hardware results are reported below. Windows 11 validation is pending.
+Build and test-sign the WDI driver once, then use the same package on both x64 test guests. The hardware results below identify the driver and OS builds used for each test.
 
 ### Create a test certificate and sign the driver
 
@@ -137,7 +143,7 @@ pnputil /add-driver .\brcmfmac.inf /install
 
 ### Verify the dongle
 
-Run these commands before connecting. Expect PnP problem code **0**, driver version **0.2.3.1**, and the known 2.4 GHz access point in the scan with its BSSID, channel and authentication type. On Windows 11, if Windows requests location access to list BSSIDs, review **Settings → Privacy & security → Location** in the test guest. [Windows WLAN location access](https://learn.microsoft.com/en-us/windows/win32/nativewifi/wi-fi-access-location-changes)
+Run these commands before connecting. Expect PnP problem code **0**, a driver version matching `DriverVer` in the package INF, and the known 2.4 GHz access point in the scan with its BSSID, channel and authentication type. On Windows 11, if Windows requests location access to list BSSIDs, review **Settings → Privacy & security → Location** in the test guest. [Windows WLAN location access](https://learn.microsoft.com/en-us/windows/win32/nativewifi/wi-fi-access-location-changes)
 
 ```powershell
 $nic = Get-NetAdapter | Where-Object PnPDeviceID -like 'USB\VID_0A5C&PID_BD1E\*'
@@ -196,6 +202,51 @@ Sustained download reliability is still under investigation. After physical remo
 traffic the same package started on cold attachment with PnP problem code 0. It listed
 24 networks, including the test SSID. Windows assigned the cold USB serial a separate
 WLAN interface with its own profile list.
+
+### Windows 11 hardware results
+
+On a Windows 11 x64 VirtualBox guest (build 26300.10075), updating a powered BCM43143 from 0.2.3.4 to 0.2.3.5
+recovered the same USB device instance from Device Manager Code 10. The running firmware
+returned `0xa123` with zero download writes. It initially rejected the station start with
+`BCME_RADIOOFF` and radio disable mask `0x5` (software radio off and MPC power saving).
+The recovery completed, PnP reported problem code 0, and a successful scan populated the
+Windows Wi-Fi network list.
+
+With the guest's Ethernet disconnected, the Windows Wi-Fi switch turned the radio off and
+back on. Three scans then completed successfully. WLAN AutoConfig confirmed WPA2-Personal
+with AES-CCMP, both key installations succeeded, and the Broadcom interface had a preferred
+IPv4 DHCP lease with PnP problem code 0. The tester reported a successful Internet ping,
+followed by loss of connectivity before starting the LAN speed test. Before the disconnect,
+WDI logged command and task timeouts for `WDI_TASK_SCAN` (event 5002). Ten subsequent WLAN
+scan requests failed with `0xc0000001` and the network list stayed empty. The USB device
+was still present with PnP problem code 0 at both ends of that capture. The cause of the
+initial timeout and sustained download and upload performance remain under investigation.
+
+On the same guest, a cold start with 0.2.3.6 loaded 397,312 firmware bytes, completed a scan
+and connected to the AP. During that connection, 80 consecutive USB bulk OUT transfers ended
+in cancellation, while bulk IN continued receiving packets. WDI then logged command and
+task timeouts for `WDI_TASK_DISCONNECT`. About 159 seconds after the first timed-out
+write, the Linux host logged a USB reset and enumerated the device again. The dongle
+disappeared from the guest. The cause of the initial USB timeout remains open.
+
+A second run with 0.2.3.6 on this guest stayed connected throughout a six-minute
+observation window. Both the gateway and the LAN server answered two pings each,
+and an HTTP download bound to the BCM43143 returned all 1,024 requested bytes.
+The USB timeout did not recur in this run.
+
+After updating to 0.2.3.7, the tester completed three consecutive LAN speed tests
+on the BCM43143 with the guest Ethernet disconnected. The Wi-Fi connection stayed up.
+
+| Run | Download (Mbit/s) | Upload (Mbit/s) |
+| --- | ---: | ---: |
+| 1 | 24.14 | 36.11 |
+| 2 | 16 | 37.8 |
+| 3 | 15.7 | 40.32 |
+
+The update log records device driver version 0.2.3.7 and PnPUtil exit code 3010
+(restart required). The USB trace covers the update. Whether the driver invoked
+endpoint recovery during these transfers remains unknown.
+
 ### Hardware test tools
 
 With the repository on the guest, set `$pkg` to the full path of the signed package directory. Run this command from the repository root in an elevated PowerShell to install it and record a hardware run.
@@ -206,6 +257,12 @@ With the repository on the guest, set `$pkg` to the full path of the signed pack
 
 Each run writes the PnP and WLAN output, ETL and decoded events under `build/wdi/run-*`. Raw captures and transcripts can identify the machine and nearby networks. Keep them local and redact identifiers from excerpts before sharing.
 Inspect `FirmwareReady` for the boot result and `Command` for WDI completion status.
+For USB write timeouts, `TxPipeRecovery` records the endpoint reset result
+(`EndpointReset`) and the first subsequent successful write (`WriteResumed`).
+To capture a disconnect on a test network, run
+`tools\trace-wdi-link.ps1 -Directory <directory> -Server <LAN-IPv4> -Port <port> -Reconnect`.
+The script records up to six minutes after connection and checks the gateway and LAN server
+through the adapter when it still has a preferred DHCP address.
 The `TxStatusCapability` event records the original and negotiated firmware `tlv` masks and the
 result of restoring the original setting. The `Frame` event records the
 outcome of individual EAPOL sends. `ConnectRequest` records connection parameters without

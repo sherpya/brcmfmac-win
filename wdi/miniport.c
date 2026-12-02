@@ -7,6 +7,18 @@ TRACELOGGING_DEFINE_PROVIDER(trace, "brcmfmac-win.WDI",
     (0x4c6069f2, 0x924e, 0x419a, 0x88, 0xee, 0xb5, 0xf0, 0xc3, 0xe7, 0x65, 0x69));
 
 static NDIS_HANDLE driver_handle;
+void brcm_trace_tx_recovery(const char *stage, ULONG requested_bytes, NTSTATUS status)
+{
+    TraceLoggingWrite(trace, "TxPipeRecovery", TraceLoggingString(stage, "Stage"),
+        TraceLoggingUInt32(requested_bytes, "RequestedBytes"), TraceLoggingNTStatus(status, "Status"));
+}
+
+void brcm_trace_up_rejected(LONG firmware_status, NTSTATUS query_status, ULONG radio_mask)
+{
+    TraceLoggingWrite(trace, "StationUpRejected", TraceLoggingInt32(firmware_status, "FirmwareStatus"),
+                      TraceLoggingNTStatus(query_status, "GetRadio"), TraceLoggingHexUInt32(radio_mask, "RadioDisableMask"));
+}
+
 void brcm_trace_signal(ULONG expected, ULONG direction, ULONG field, ULONG size, ULONG value)
 {
     if (direction) {
@@ -51,6 +63,11 @@ void brcm_trace_frame(BOOLEAN transmit, USHORT type, ULONG id, LONG outcome)
                       TraceLoggingHexUInt16(type, "EtherType"), TraceLoggingUInt32(id, "Tag"),
                       TraceLoggingInt32(outcome, "Result"));
 }
+void brcm_trace_arp(const char *stage, USHORT operation, ULONG bytes, NTSTATUS status)
+{
+    TraceLoggingWrite(trace, "ArpPath", TraceLoggingString(stage, "Stage"), TraceLoggingUInt16(operation, "Operation"),
+                      TraceLoggingUInt32(bytes, "Bytes"), TraceLoggingNTStatus(status));
+}
 DRIVER_INITIALIZE DriverEntry;
 static MINIPORT_UNLOAD unload;
 static MINIPORT_WDI_ALLOCATE_ADAPTER allocate_adapter;
@@ -66,6 +83,44 @@ void brcm_trace_command(NDIS_OID oid, ULONG transaction, NDIS_STATUS status)
 {
     TraceLoggingWrite(trace, "Command", TraceLoggingHexUInt32(oid, "Oid"),
                       TraceLoggingUInt32(transaction, "Transaction"), TraceLoggingHexUInt32(status, "Status"));
+}
+
+void brcm_trace_scan(struct command *c, const char *stage, NTSTATUS status)
+{
+    struct adapter *a = c->adapter;
+    KIRQL irql;
+    NDIS_OID active_oid;
+    NTSTATUS reader_status;
+    ULONG buffered;
+    LONG tx_active;
+    BOOLEAN sending, indicating;
+    KeAcquireSpinLock(&a->lock, &irql);
+    active_oid = a->current ? a->current->oid : 0;
+    sending = a->current && a->current->frame != NULL;
+    indicating = a->rx_indicating;
+    tx_active = a->tx_active;
+    buffered = a->input_count;
+    reader_status = a->input_status;
+    KeReleaseSpinLock(&a->lock, irql);
+    TraceLoggingWrite(trace, "ScanStage", TraceLoggingUInt32(c->header.TransactionId, "Transaction"),
+        TraceLoggingString(stage, "Stage"), TraceLoggingNTStatus(status, "Status"),
+        TraceLoggingHexUInt32(active_oid, "WorkerOid"), TraceLoggingBoolean(sending, "WorkerSending"),
+        TraceLoggingBoolean(indicating, "RxIndicating"), TraceLoggingInt32(tx_active, "TxOutstanding"),
+        TraceLoggingUInt32(buffered, "RxBuffered"), TraceLoggingNTStatus(reader_status, "ReaderStatus"));
+}
+
+void brcm_trace_radio(ULONG transaction, BOOLEAN previous, BOOLEAN requested, NDIS_STATUS status)
+{
+    TraceLoggingWrite(trace, "RadioState", TraceLoggingUInt32(transaction, "Transaction"),
+                      TraceLoggingBoolean(previous, "WasOn"), TraceLoggingBoolean(requested, "RequestedOn"),
+                      TraceLoggingHexUInt32(status, "FirmwareStatus"));
+}
+
+void brcm_trace_stats_query(ULONG transaction, NDIS_OID active_oid, BOOLEAN active_tx, NDIS_STATUS status)
+{
+    TraceLoggingWrite(trace, "StatisticsQuery", TraceLoggingUInt32(transaction, "Transaction"),
+                      TraceLoggingHexUInt32(active_oid, "WorkerOid"), TraceLoggingBoolean(active_tx, "WorkerSending"),
+                      TraceLoggingHexUInt32(status, "Status"));
 }
 
 static IO_WORKITEM_ROUTINE_EX open_worker;

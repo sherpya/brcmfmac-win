@@ -82,10 +82,10 @@ static NDIS_STATUS scan(struct command *c)
         else if (args.SSIDList.ElementCount > 1 || (ssid && ssid->ElementCount > 32))
             rc = NDIS_STATUS_INVALID_DATA;
         else
-            rc = (NDIS_STATUS)brcm_scan_run(a,
+            rc = (NDIS_STATUS)brcm_scan_run(c,
                 args.ScanModeParameters.AllowedScanType != WDI_SCAN_TYPE_ACTIVE_ONLY,
                 ssid ? ssid->pElements : NULL, ssid ? (UCHAR)ssid->ElementCount : 0,
-                &c->cancelled, report_bss, c);
+                report_bss);
     }
     CleanupParsedWdiTaskScanToIhv(&args);
     return rc;
@@ -104,6 +104,37 @@ static ULONG task_completion(NDIS_OID oid)
     case OID_WDI_TASK_CHANGE_OPERATION_MODE: return WDI_INDICATION_CHANGE_OPERATION_MODE_COMPLETE;
     default: return 0;
     }
+}
+
+static NDIS_STATUS set_radio(struct command *c)
+{
+    struct adapter *a = c->adapter;
+    WDI_SET_RADIO_STATE_PARAMETERS p = {0};
+    WDI_INDICATION_RADIO_STATUS_PARAMETERS update = {0};
+    struct command radio_event = {0};
+    BOOLEAN previous = a->radio;
+    ULONG size;
+    UCHAR *out = NULL;
+    NDIS_STATUS rc = ParseWdiTaskSetRadioStateToIhv(c->size, c->input, &a->tlv, &p);
+    if (rc == NDIS_STATUS_SUCCESS) {
+        update.RadioState.HardwareState = TRUE; /* This dongle has no hardware radio switch. */
+        update.RadioState.SoftwareState = !!p.SoftwareRadioState;
+        rc = GenerateWdiIndicationRadioStatusFromIhv(&update, sizeof(WDI_MESSAGE_HEADER), &a->tlv, &size, &out);
+    }
+    CleanupParsedWdiTaskSetRadioStateToIhv(&p);
+    if (rc != NDIS_STATUS_SUCCESS)
+        return rc;
+    rc = (NDIS_STATUS)brcm_wifi_radio(a->wifi, !update.RadioState.SoftwareState);
+    if (rc == NDIS_STATUS_SUCCESS) {
+        a->radio = update.RadioState.SoftwareState;
+        /* The Microsoft WDI sample indicates RF changes on the adapter object. */
+        radio_event.adapter = a;
+        radio_event.header.PortId = WDI_PORT_ID_ADAPTER;
+        brcm_indicate(&radio_event, WDI_INDICATION_RADIO_STATUS, rc, TRUE, out, size);
+    }
+    brcm_trace_radio(c->header.TransactionId, previous, update.RadioState.SoftwareState, rc);
+    FreeGenerated(out);
+    return rc;
 }
 
 static NDIS_STATUS execute(struct command *c, UCHAR **output, ULONG *size)
@@ -163,17 +194,8 @@ static NDIS_STATUS execute(struct command *c, UCHAR **output, ULONG *size)
     case OID_WDI_SET_DELETE_CIPHER_KEYS:
     case OID_WDI_SET_PRIVACY_EXEMPTION_LIST:
         return brcm_station_request(c);
-    case OID_WDI_TASK_SET_RADIO_STATE: {
-        WDI_SET_RADIO_STATE_PARAMETERS p = {0};
-        rc = ParseWdiTaskSetRadioStateToIhv(c->size, c->input, &a->tlv, &p);
-        if (rc == NDIS_STATUS_SUCCESS) {
-            rc = (NDIS_STATUS)brcm_wifi_radio(a->wifi, !p.SoftwareRadioState);
-            if (rc == NDIS_STATUS_SUCCESS)
-                a->radio = !!p.SoftwareRadioState;
-        }
-        CleanupParsedWdiTaskSetRadioStateToIhv(&p);
-        return rc;
-    }
+    case OID_WDI_TASK_SET_RADIO_STATE:
+        return set_radio(c);
     case OID_WDI_SET_RECEIVE_PACKET_FILTER: {
         WDI_SET_RECEIVE_PACKET_FILTER_PARAMETERS p = {0};
         rc = ParseWdiSetReceivePacketFilterToIhv(c->size, c->input, &a->tlv, &p);
@@ -241,14 +263,20 @@ void brcm_wdi_worker(PVOID context)
             goto release;
         }
         indication = task_completion(c->oid);
+        if (c->oid == OID_WDI_TASK_SCAN)
+            brcm_trace_scan(c, "Dequeued", STATUS_PENDING);
         if (indication)
             complete(c, NDIS_STATUS_SUCCESS, NULL, 0);
+        if (c->oid == OID_WDI_TASK_SCAN)
+            brcm_trace_scan(c, "Acknowledged", STATUS_SUCCESS);
         rc = c->cancelled ? NDIS_STATUS_REQUEST_ABORTED : execute(c, &out, &size);
         brcm_trace_command(c->oid, c->header.TransactionId, rc);
         if (indication)
             brcm_indicate(c, indication, rc, FALSE, out, size);
         else
             complete(c, rc, out, size);
+        if (c->oid == OID_WDI_TASK_SCAN)
+            brcm_trace_scan(c, "CompletionIndicated", rc);
         if (out)
             FreeGenerated(out);
 release:
@@ -309,6 +337,23 @@ NDIS_STATUS brcm_wdi_request(NDIS_HANDLE context, PNDIS_OID_REQUEST r)
     h = r->DATA.METHOD_INFORMATION.InformationBuffer;
     if (!h || in < sizeof(*h) || in > 65535 || r->DATA.METHOD_INFORMATION.OutputBufferLength < sizeof(*h))
         return NDIS_STATUS_INVALID_LENGTH;
+    if (r->DATA.METHOD_INFORMATION.Oid == OID_WDI_GET_STATISTICS) {
+        /* There are no per-peer MAC / PHY counters to report yet. This
+         * header-only answer must not wait behind an escan or bulk OUT. */
+        NDIS_OID active_oid;
+        BOOLEAN active_tx;
+        NDIS_STATUS rc;
+        KeAcquireSpinLock(&a->lock, &irql);
+        active_oid = a->current ? a->current->oid : 0;
+        active_tx = a->current && a->current->frame != NULL;
+        rc = a->stopping ? NDIS_STATUS_ADAPTER_REMOVED : NDIS_STATUS_NOT_SUPPORTED;
+        KeReleaseSpinLock(&a->lock, irql);
+        r->DATA.METHOD_INFORMATION.BytesRead = in;
+        r->DATA.METHOD_INFORMATION.BytesWritten = sizeof(*h);
+        h->Status = rc;
+        brcm_trace_stats_query(h->TransactionId, active_oid, active_tx, rc);
+        return rc;
+    }
     if (r->DATA.METHOD_INFORMATION.Oid == OID_WDI_ABORT_TASK) {
         WDI_TASK_ABORT_PARAMETERS abort = {0};
         NDIS_STATUS rc = ParseWdiAbortTaskToIhv(in - sizeof(*h), (UCHAR *)(h + 1), &a->tlv, &abort);
@@ -330,6 +375,8 @@ NDIS_STATUS brcm_wdi_request(NDIS_HANDLE context, PNDIS_OID_REQUEST r)
     c->header = *h;
     c->size = in - sizeof(*h);
     RtlCopyMemory(c->input, h + 1, c->size);
+    if (c->oid == OID_WDI_TASK_SCAN)
+        brcm_trace_scan(c, "Received", STATUS_PENDING);
     KeAcquireSpinLock(&a->lock, &irql);
     if (a->stopping) {
         KeReleaseSpinLock(&a->lock, irql);

@@ -115,33 +115,6 @@ static NDIS_STATUS supported_oids(struct oid_request *r)
     return NDIS_STATUS_SUCCESS;
 }
 
-static NDIS_STATUS oid_stat(struct adapter *a, struct oid_request *r)
-{
-    ULONG64 count = 0;
-    ULONG low;
-    KIRQL irql;
-    KeAcquireSpinLock(&a->lock, &irql);
-    switch (r->oid) {
-    case OID_GEN_XMIT_OK:
-        count = a->tx_ok;
-        break;
-    case OID_GEN_RCV_OK:
-        count = a->rx_ok;
-        break;
-    case OID_GEN_XMIT_ERROR:
-        count = a->tx_errors;
-        break;
-    case OID_GEN_RCV_ERROR:
-        count = a->rx_errors;
-        break;
-    }
-    KeReleaseSpinLock(&a->lock, irql);
-    if (r->length >= sizeof(count))
-        return oid_copy(r, &count, sizeof(count));
-    low = (ULONG)count;
-    return oid_copy(r, &low, sizeof(low));
-}
-
 static NDIS_STATUS query_oid(struct adapter *a, struct oid_request *r)
 {
     static const char description[] = "Broadcom BCM43143 USB FullMAC";
@@ -199,14 +172,8 @@ static NDIS_STATUS query_oid(struct adapter *a, struct oid_request *r)
         value = TX_BATCH;
         break;
     case OID_GEN_VENDOR_DRIVER_VERSION:
-        value = 0x00010100;
+        value = 0x00010101;
         break;
-    case OID_GEN_XMIT_OK:
-    case OID_GEN_RCV_OK:
-    case OID_GEN_XMIT_ERROR:
-    case OID_GEN_RCV_ERROR:
-    case OID_GEN_RCV_NO_BUFFER:
-        return oid_stat(a, r);
     case OID_802_3_CURRENT_ADDRESS:
     case OID_802_3_PERMANENT_ADDRESS:
         return oid_copy(r, a->mac, sizeof(a->mac));
@@ -502,9 +469,50 @@ static NDIS_STATUS queue_oid(struct adapter *a, BOOLEAN set, NDIS_OID oid, PVOID
     return status;
 }
 
-static NDIS_STATUS NTAPI query(NDIS_HANDLE a, NDIS_OID oid, PVOID data, ULONG length, PULONG used, PULONG needed)
+static NDIS_STATUS NTAPI query(NDIS_HANDLE context, NDIS_OID oid, PVOID data, ULONG length, PULONG used, PULONG needed)
 {
-    return queue_oid(a, FALSE, oid, data, length, used, needed);
+    struct adapter *a = context;
+    struct oid_request r = {.data = data, .length = length, .used = used, .needed = needed};
+    const ULONG64 *counter;
+    ULONG64 count = 0;
+    ULONG low;
+    NDIS_STATUS status = NDIS_STATUS_SUCCESS;
+    KIRQL irql;
+
+    /* Local counters can be queried even while the worker waits on a USB write. */
+    switch (oid) {
+    case OID_GEN_XMIT_OK:
+        counter = &a->tx_ok;
+        break;
+    case OID_GEN_RCV_OK:
+        counter = &a->rx_ok;
+        break;
+    case OID_GEN_XMIT_ERROR:
+        counter = &a->tx_errors;
+        break;
+    case OID_GEN_RCV_ERROR:
+        counter = &a->rx_errors;
+        break;
+    case OID_GEN_RCV_NO_BUFFER:
+        counter = NULL;
+        break;
+    default:
+        return queue_oid(a, FALSE, oid, data, length, used, needed);
+    }
+
+    *used = *needed = 0;
+    KeAcquireSpinLock(&a->lock, &irql);
+    if (a->stopping || a->resetting)
+        status = a->stopping ? NDIS_STATUS_CLOSING : NDIS_STATUS_RESET_IN_PROGRESS;
+    else if (counter)
+        count = *counter;
+    KeReleaseSpinLock(&a->lock, irql);
+    if (status != NDIS_STATUS_SUCCESS)
+        return status;
+    if (length >= sizeof(count))
+        return oid_copy(&r, &count, sizeof(count));
+    low = (ULONG)count;
+    return oid_copy(&r, &low, sizeof(low));
 }
 
 static NDIS_STATUS NTAPI set(NDIS_HANDLE a, NDIS_OID oid, PVOID data, ULONG length, PULONG used, PULONG needed)

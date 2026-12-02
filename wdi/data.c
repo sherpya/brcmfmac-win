@@ -193,9 +193,11 @@ static void receive(struct adapter *a, UCHAR *eth, ULONG length, USHORT type, UC
     PMDL mdl = NULL;
     PNET_BUFFER_LIST nbl = NULL;
     PWDI_FRAME_METADATA metadata;
-    NDIS_STATUS rc;
+    NDIS_STATUS rc = NDIS_STATUS_RESOURCES;
+    USHORT arp = type == 0x0806 && length >= 22 ? (USHORT)(eth[20] * 256 + eth[21]) : 0;
     BOOLEAN confirm;
     KIRQL irql;
+    if (arp) brcm_trace_arp("UsbRx", arp, length, STATUS_SUCCESS);
     /* Some APs send message 1 before SET_SSID reaches bulk IN. Preserve it
      * for the matching candidate until WDI has seen association completion. */
     if (type == 0x888e && a->associating && !a->peer && !a->early_length &&
@@ -211,6 +213,7 @@ static void receive(struct adapter *a, UCHAR *eth, ULONG length, USHORT type, UC
         KeReleaseSpinLock(&a->lock, irql);
         if (type == 0x888e)
             brcm_trace_frame(FALSE, type, 0, (LONG)NDIS_STATUS_ADAPTER_NOT_READY);
+        if (arp) brcm_trace_arp("RxBlocked", arp, length, (NTSTATUS)NDIS_STATUS_ADAPTER_NOT_READY);
         return;
     }
     a->rx_indicating = TRUE;
@@ -245,6 +248,7 @@ static void receive(struct adapter *a, UCHAR *eth, ULONG length, USHORT type, UC
     mdl = NULL;
     nbl = NULL;
 finish:
+    if (arp) brcm_trace_arp("RxResult", arp, length, (NTSTATUS)rc);
     if (nbl) NdisFreeNetBufferList(nbl);
     if (mdl) IoFreeMdl(mdl);
     if (frame) ExFreePoolWithTag(frame, 'rFcB');
@@ -304,7 +308,7 @@ void brcm_send_frame(struct command *c)
     WDI_FRAME_ID id = m->FrameID;
     BOOLEAN explicit_status = m->u.txMetaData.bTxCompleteRequired;
     ULONG length = NET_BUFFER_DATA_LENGTH(nb), actual, n, tag = 0;
-    USHORT type = 0;
+    USHORT type = 0, arp = 0;
     UCHAR *storage = NULL, *in, *out, priority = m->u.txMetaData.ExTID;
     WDI_TX_FRAME_STATUS result = WDI_TxFrameStatus_TransferFailed;
     int outcome = -1;
@@ -319,6 +323,10 @@ void brcm_send_frame(struct command *c)
     n = (ULONG)brcm_frame_to_bcdc(out, length + 16, in, length, priority <= 7 ? priority : 0);
     if (!n) goto done;
     type = (USHORT)(out[16] * 256 + out[17]);
+    if (type == 0x0806 && n >= 26) {
+        arp = (USHORT)(out[24] * 256 + out[25]);
+        brcm_trace_arp("WdiTx", arp, n, STATUS_SUCCESS);
+    }
     if ((a->secure && !a->pairwise && type != 0x888e) ||
         (m->u.txMetaData.ExemptionAction == WDI_EXEMPT_ALWAYS && a->secure && a->pairwise) ||
         ((explicit_status || type == 0x888e) && !a->tag_status)) goto done;
@@ -343,6 +351,7 @@ void brcm_send_frame(struct command *c)
     }
     {
         NTSTATUS usb_status = brcm_usb_bulk(a->usb, FALSE, out, n, &actual);
+        if (arp) brcm_trace_arp("UsbTxResult", arp, actual, usb_status);
         if (type == 0x888e) brcm_trace_signal(tag, 1, explicit_status, actual, (ULONG)usb_status);
         if (!NT_SUCCESS(usb_status) || actual != n) goto done;
     }
