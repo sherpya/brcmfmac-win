@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Platform Condition="'$(Platform)'==''">x64</Platform>
+    <KitRoot Condition="'$(KitRoot)'==''">$(MSBuildProgramFiles32)\Windows Kits\10</KitRoot>
+    <KitVersion Condition="'$(KitVersion)'==''">10.0.28000.0</KitVersion>
+    <SignArgument Condition="'$(CertificateThumbprint)'!=''">-CertificateThumbprint "$(CertificateThumbprint)"</SignArgument>
+  </PropertyGroup>
+  <Target Name="Build">
+    <Error Condition="'$(Platform)'!='x64'" Text="The WDI target requires x64." />
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File &quot;$(MSBuildThisFileDirectory)..\tools\build-wdi.ps1&quot; -KitRoot &quot;$(KitRoot)&quot; -KitVersion &quot;$(KitVersion)&quot; $(SignArgument)" />
+  </Target>
+</Project>

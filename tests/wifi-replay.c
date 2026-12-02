@@ -73,7 +73,7 @@ struct brcm_usb {
     ULONG wpa_auth, rsn_len;
     UCHAR rsn[40];
     struct brcm_pmk_list pmkids;
-    BOOLEAN stale_once, deny_next;
+    BOOLEAN stale_once, deny_next, fixed_assoc_fields;
 };
 
 NTSTATUS brcm_usb_control(struct brcm_usb *usb, BOOLEAN read, PVOID buffer, ULONG length, PULONG actual)
@@ -125,8 +125,17 @@ NTSTATUS brcm_usb_control(struct brcm_usb *usb, BOOLEAN read, PVOID buffer, ULON
         } else if (msg->cmd == BRCMF_C_GET_VAR && !strcmp((char *)usb->sent.payload, "assoc_info")) {
             ULONG sizes[] = {4, 3};
             assert(length >= BCDC_HEADER_SIZE + 512);
+            if (usb->fixed_assoc_fields) {
+                sizes[0] += 4;
+                sizes[1] += 6;
+                msg->payload[12] = msg->payload[22] = 0x11;
+                msg->payload[14] = 10;
+                msg->payload[26] = 7;
+                msg->payload[27] = 0xc0;
+            } else {
+                *actual = BCDC_HEADER_SIZE + sizeof(sizes);
+            }
             memcpy(msg->payload, sizes, sizeof(sizes));
-            *actual = BCDC_HEADER_SIZE + sizeof(sizes);
         } else if (msg->cmd == BRCMF_C_GET_VAR && !strcmp((char *)usb->sent.payload, "assoc_req_ies")) {
             memcpy(msg->payload, "\x01\x02\x82\x84", 4);
             *actual = BCDC_HEADER_SIZE + 4;
@@ -215,6 +224,14 @@ static void check_wzc_capabilities(struct brcm_wifi *w, struct brcm_usb *usb)
     assert(!brcm_wifi_oid(w, TRUE, OID_802_11_BSSID, wildcard, 6, &used, &needed));
 }
 
+static NTSTATUS check_bss(void *context, const UCHAR bssid[6], ULONG khz, LONG rssi, const UCHAR *body, ULONG length)
+{
+    ++*(ULONG *)context;
+    assert(bssid[0] == 2 && khz == 2462000 && rssi == -47);
+    assert(length == 18 && !memcmp(body + 12, "\0\4test", 6));
+    return STATUS_SUCCESS;
+}
+
 int main(void)
 {
     struct brcm_usb usb = {0};
@@ -270,6 +287,33 @@ int main(void)
     result = (NDIS_WLAN_BSSID_EX *)(out + sizeof(ULONG));
     assert(result->Configuration.DSConfig == 2462000 && result->Rssi == -47);
     assert(result->IELength == 18 && !memcmp(result->IEs + 12, "\0\4test", 6));
+    {
+        ULONG visited = 0;
+        assert(NT_SUCCESS(brcm_wifi_visit_bss(w, check_bss, &visited)) && visited == 1);
+        assert(brcm_wifi_scan(w, TRUE, NULL, 1) == STATUS_INVALID_PARAMETER);
+        brcm_wifi_end_scan(w);
+        assert(brcm_wifi_scan_status(w) == STATUS_CANCELLED);
+        assert(NT_SUCCESS(brcm_wifi_scan(w, TRUE, (const UCHAR *)"test", 4)));
+        assert(brcm_wifi_scan_status(w) == STATUS_PENDING);
+        struct brcm_escan_request probe;
+        memcpy(&probe, usb.sent.payload + sizeof("escan"), sizeof(probe));
+        assert(probe.scan_type == 1 && probe.ssid.length == 4 && !memcmp(probe.ssid.bytes, "test", 4));
+        brcm_wifi_end_scan(w);
+        assert(brcm_wifi_scan_status(w) == STATUS_CANCELLED);
+        assert(NT_SUCCESS(brcm_wifi_scan(w, FALSE, NULL, 0)));
+        assert(usb.scan_id != probe.sync_id);
+        /* A delayed completion from the cancelled firmware scan can arrive
+         * after Windows starts its replacement. Only the new ID completes it. */
+        length = make_event(packet, BRCMF_E_ESCAN_RESULT, 0, 12);
+        escan = packet + 4 + EVENT_HEADER_SIZE;
+        memcpy(escan + 8, &probe.sync_id, 2);
+        frame = packet;
+        assert(!brcm_wifi_rx(w, &frame, &length, &link, &changed));
+        assert(brcm_wifi_scan_status(w) == STATUS_PENDING);
+        memcpy(escan + 8, &usb.scan_id, 2);
+        assert(!brcm_wifi_rx(w, &frame, &length, &link, &changed));
+        assert(brcm_wifi_scan_status(w) == STATUS_SUCCESS);
+    }
 
     check_wzc_capabilities(w, &usb);
     value = Ndis802_11AuthModeWPA2PSK;
@@ -294,6 +338,15 @@ int main(void)
         NDIS_802_11_ASSOCIATION_INFORMATION *info = (void *)out;
         assert(info->RequestIELength == 4 && info->ResponseIELength == 3 && used == needed);
         assert(out[info->OffsetRequestIEs + 3] == 0x84 && out[info->OffsetResponseIEs + 2] == 0x82);
+    }
+    {
+        struct brcm_assoc_frames assoc = {0};
+        assert(brcm_wifi_assoc_frames(w, &assoc) == STATUS_NOT_SUPPORTED);
+        usb.fixed_assoc_fields = TRUE;
+        assert(brcm_wifi_assoc_frames(w, &assoc) == STATUS_SUCCESS);
+        assert(assoc.req_bytes == 8 && assoc.resp_bytes == 9 && assoc.response_aid == 7);
+        assert(assoc.request[2] == 10 && assoc.request[7] == 0x84 && assoc.response[8] == 0x82);
+        usb.fixed_assoc_fields = FALSE;
     }
 
     memset(out, 0, sizeof(out));

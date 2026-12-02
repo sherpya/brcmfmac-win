@@ -4,4 +4,9 @@
 /.serena/
 .ruff_cache/
 *.log
+*.etl
+*.pcap
+*.pcapng
+*.pfx
+*.p12
 __pycache__/

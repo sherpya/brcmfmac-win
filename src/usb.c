@@ -27,6 +27,7 @@ struct trx_header {
 
 struct brcm_usb {
     PDEVICE_OBJECT lower;
+    struct brcm_usb_boot_info boot_info;
     KEVENT stop;
     KMUTEX tx_mutex;
     BOOLEAN configured;
@@ -47,10 +48,14 @@ struct brcm_usb {
 
 static PVOID alloc_zero(SIZE_T size)
 {
+#ifdef BRCMF_WDI
+    return ExAllocatePool2(POOL_FLAG_NON_PAGED, size, USB_TAG);
+#else
     PVOID p = ExAllocatePoolWithTag(NonPagedPool, size, USB_TAG);
     if (p)
         RtlZeroMemory(p, size);
     return p;
+#endif
 }
 
 static NTSTATUS NTAPI urb_complete(PDEVICE_OBJECT device, PIRP irp, PVOID event)
@@ -138,7 +143,7 @@ NTSTATUS brcm_usb_control(struct brcm_usb *usb, BOOLEAN read, PVOID buffer, ULON
     return control(usb, URB_FUNCTION_CLASS_INTERFACE, read ? 1 : 0, read, buffer, length, actual);
 }
 
-static NTSTATUS bulk(struct brcm_usb *usb, BOOLEAN read, PVOID buffer, ULONG length, PULONG actual)
+static NTSTATUS bulk(struct brcm_usb *usb, BOOLEAN read, PVOID buffer, ULONG length, PULONG actual, ULONG timeout_ms)
 {
     PURB urb = alloc_zero(sizeof(*urb));
     USBD_PIPE_HANDLE pipe = read ? usb->rx : usb->tx;
@@ -150,7 +155,7 @@ static NTSTATUS bulk(struct brcm_usb *usb, BOOLEAN read, PVOID buffer, ULONG len
         return STATUS_INSUFFICIENT_RESOURCES;
     UsbBuildInterruptOrBulkTransferRequest(urb, sizeof(struct _URB_BULK_OR_INTERRUPT_TRANSFER), pipe, buffer, NULL,
                                            length, flags, NULL);
-    status = submit(usb, urb, read ? 0 : USB_TIMEOUT_MS, FALSE);
+    status = submit(usb, urb, timeout_ms, FALSE);
     if (NT_SUCCESS(status)) {
         ULONG size = urb->UrbBulkOrInterruptTransfer.TransferBufferLength;
         if (size > length || (!read && size != length))
@@ -177,19 +182,26 @@ NTSTATUS brcm_usb_bulk(struct brcm_usb *usb, BOOLEAN read, PVOID buffer, ULONG l
     if (!buffer || !length)
         return STATUS_INVALID_PARAMETER;
     if (read)
-        return bulk(usb, TRUE, buffer, length, actual);
+        return bulk(usb, TRUE, buffer, length, actual, 0);
 
     /* Linux sets URB_ZERO_PACKET. Keep a terminating ZLP adjacent to its
      * payload even if two transmitters enter concurrently. */
     KeWaitForSingleObject(&usb->tx_mutex, Executive, KernelMode, FALSE, NULL);
-    status = bulk(usb, FALSE, buffer, length, actual);
+    status = bulk(usb, FALSE, buffer, length, actual, USB_TIMEOUT_MS);
     if (NT_SUCCESS(status) && length % usb->tx_packet_size == 0) {
-        status = bulk(usb, FALSE, NULL, 0, &ignored);
+        status = bulk(usb, FALSE, NULL, 0, &ignored, USB_TIMEOUT_MS);
         if (!NT_SUCCESS(status))
             *actual = 0;
     }
     KeReleaseMutex(&usb->tx_mutex, FALSE);
     return status;
+}
+
+NTSTATUS brcm_usb_read_timed(struct brcm_usb *usb, PVOID buffer, ULONG length, PULONG actual, ULONG timeout_ms)
+{
+    if (!buffer || !length || !timeout_ms)
+        return STATUS_INVALID_PARAMETER;
+    return bulk(usb, TRUE, buffer, length, actual, timeout_ms);
 }
 
 static NTSTATUS get_config(struct brcm_usb *usb, PUSB_CONFIGURATION_DESCRIPTOR buf, ULONG size)
@@ -334,9 +346,10 @@ static BOOLEAN valid_trx(const UCHAR *image, ULONG length)
     return crc == header->crc;
 }
 
-static NTSTATUS read_firmware(PUCHAR *image, PULONG size)
+static NTSTATUS read_firmware(HANDLE directory, PUCHAR *image, PULONG size)
 {
     UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\SystemRoot\\System32\\drivers\\brcmfmac43143.bin");
+    UNICODE_STRING relative = RTL_CONSTANT_STRING(L"brcmfmac43143.bin");
     OBJECT_ATTRIBUTES oa;
     IO_STATUS_BLOCK iosb;
     FILE_STANDARD_INFORMATION info;
@@ -345,7 +358,8 @@ static NTSTATUS read_firmware(PUCHAR *image, PULONG size)
     PUCHAR buffer;
     NTSTATUS status;
 
-    InitializeObjectAttributes(&oa, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    InitializeObjectAttributes(&oa, directory ? &relative : &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE,
+                               directory, NULL);
     status = ZwCreateFile(&file, FILE_READ_DATA | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ,
                           FILE_OPEN, FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0);
     if (!NT_SUCCESS(status))
@@ -358,7 +372,7 @@ static NTSTATUS read_firmware(PUCHAR *image, PULONG size)
         goto out;
     }
     length = info.EndOfFile.LowPart;
-    buffer = ExAllocatePoolWithTag(NonPagedPool, length, USB_TAG);
+    buffer = alloc_zero(length);
     if (!buffer) {
         status = STATUS_INSUFFICIENT_RESOURCES;
         goto out;
@@ -403,10 +417,11 @@ static NTSTATUS download(struct brcm_usb *usb, PUCHAR image, ULONG length)
             /* The boot ROM requires a short final packet on every write. */
             if (chunk % 64 == 0)
                 chunk -= 4;
-            status = bulk(usb, FALSE, image + sent, chunk, &actual);
+            status = bulk(usb, FALSE, image + sent, chunk, &actual, USB_TIMEOUT_MS);
             if (!NT_SUCCESS(status))
                 return status;
             sent += chunk;
+            ++usb->boot_info.writes;
         }
         status = download_command(usb, DL_GETSTATE, sizeof(usb->reply.dl), sizeof(usb->reply.dl));
         if (!NT_SUCCESS(status))
@@ -416,6 +431,8 @@ static NTSTATUS download(struct brcm_usb *usb, PUCHAR image, ULONG length)
         if (usb->reply.dl.state == DL_RUNNABLE) {
             if (usb->reply.dl.bytes != length)
                 return STATUS_DEVICE_DATA_ERROR;
+            DbgPrint("brcmfmac: boot ROM acknowledged %lu firmware bytes\n", usb->reply.dl.bytes);
+            usb->boot_info.firmware_bytes = usb->reply.dl.bytes;
             return download_command(usb, DL_GO, sizeof(usb->reply.dl), 0);
         }
         if (usb->reply.dl.state != DL_READY && usb->reply.dl.state != DL_WAITING) {
@@ -434,7 +451,7 @@ static NTSTATUS download(struct brcm_usb *usb, PUCHAR image, ULONG length)
     }
 }
 
-static NTSTATUS boot(struct brcm_usb *usb)
+static NTSTATUS boot(struct brcm_usb *usb, HANDLE directory)
 {
     PUCHAR image = NULL;
     ULONG length = 0, tries;
@@ -446,7 +463,7 @@ static NTSTATUS boot(struct brcm_usb *usb)
     if (usb->reply.id.chip != POSTBOOT_ID) {
         if (usb->reply.id.chip != BCM43143)
             return STATUS_NOT_SUPPORTED;
-        status = read_firmware(&image, &length);
+        status = read_firmware(directory, &image, &length);
         if (!NT_SUCCESS(status)) {
             DbgPrint("brcmfmac: cannot load brcmfmac43143.bin (0x%08lx)\n", (ULONG)status);
             return status;
@@ -467,10 +484,12 @@ static NTSTATUS boot(struct brcm_usb *usb)
         if (tries == 10)
             return STATUS_DEVICE_NOT_READY;
     }
+    DbgPrint("brcmfmac: postboot chip 0x%lx (%s start)\n", usb->reply.id.chip, length ? "cold" : "warm");
+    usb->boot_info.chip = usb->reply.id.chip;
     return download_command(usb, DL_RESETCFG, sizeof(usb->reply.id), 0);
 }
 
-NTSTATUS brcm_usb_open(PDEVICE_OBJECT lower, struct brcm_usb **out)
+NTSTATUS brcm_usb_open(PDEVICE_OBJECT lower, HANDLE firmware_directory, struct brcm_usb **out)
 {
     struct brcm_usb *usb;
     NTSTATUS status;
@@ -486,7 +505,7 @@ NTSTATUS brcm_usb_open(PDEVICE_OBJECT lower, struct brcm_usb **out)
     KeInitializeMutex(&usb->tx_mutex, 0);
     status = configure(usb);
     if (NT_SUCCESS(status))
-        status = boot(usb);
+        status = boot(usb, firmware_directory);
     if (!NT_SUCCESS(status)) {
         DbgPrint("brcmfmac: USB initialization failed (0x%08lx)\n", (ULONG)status);
         brcm_usb_close(usb, status == STATUS_DEVICE_NOT_CONNECTED || status == STATUS_NO_SUCH_DEVICE);
@@ -499,6 +518,11 @@ NTSTATUS brcm_usb_open(PDEVICE_OBJECT lower, struct brcm_usb **out)
 VOID brcm_usb_stop(struct brcm_usb *usb)
 {
     KeSetEvent(&usb->stop, IO_NO_INCREMENT, FALSE);
+}
+
+void brcm_usb_boot_info(const struct brcm_usb *usb, struct brcm_usb_boot_info *info)
+{
+    *info = usb->boot_info;
 }
 
 VOID brcm_usb_close(struct brcm_usb *usb, BOOLEAN removed)

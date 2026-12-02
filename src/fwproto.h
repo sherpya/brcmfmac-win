@@ -24,6 +24,7 @@ enum brcm_cmd {
     BRCMF_C_SET_PM = 86,
     BRCMF_C_GET_CURR_RATESET = 114,
     BRCMF_C_GET_RSSI = 127,
+    BRCMF_C_GET_VALID_CHANNELS = 217,
     BRCMF_C_GET_VAR = 262,
     BRCMF_C_SET_VAR = 263
 };
@@ -42,10 +43,15 @@ struct brcm_bcdc {
     UCHAR payload[8192];
 };
 
+struct brcm_ssid {
+    ULONG length;
+    UCHAR bytes[32];
+};
+
 struct brcm_escan_request {
     ULONG version;
     USHORT action, sync_id;
-    NDIS_802_11_SSID ssid;
+    struct brcm_ssid ssid;
     UCHAR bssid[6], bss_type, scan_type;
     LONG probes, active_time, passive_time, home_time;
     ULONG channel_count;
@@ -84,11 +90,15 @@ struct brcm_wsec_key {
 
 /* BCM43143 uses the original brcmf_pmk_list_le format for pmkid_info. */
 #define BRCMF_MAX_PMKIDS 16
+struct brcm_pmkid {
+    UCHAR bssid[6], pmkid[16];
+};
 struct brcm_pmk_list {
     ULONG count;
-    BSSID_INFO entries[BRCMF_MAX_PMKIDS];
+    struct brcm_pmkid entries[BRCMF_MAX_PMKIDS];
 };
-C_ASSERT(sizeof(BSSID_INFO) == 22);
+C_ASSERT(sizeof(struct brcm_pmkid) == 22);
+C_ASSERT(sizeof(struct brcm_ssid) == 36);
 C_ASSERT(sizeof(struct brcm_pmk_list) == 356);
 
 C_ASSERT(sizeof(struct brcm_escan_request) == 72);

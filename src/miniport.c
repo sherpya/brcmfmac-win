@@ -647,7 +647,7 @@ static NDIS_STATUS NTAPI initialize(PNDIS_STATUS open_error, PUINT selected, PND
                              NDIS_ATTRIBUTE_USES_SAFE_BUFFER_APIS,
                          NdisInterfaceUSB);
     NdisMGetDeviceProperty(handle, NULL, NULL, &lower, NULL, NULL);
-    status = lower ? brcm_usb_open(lower, &a->usb) : STATUS_NO_SUCH_DEVICE;
+    status = lower ? brcm_usb_open(lower, NULL, &a->usb) : STATUS_NO_SUCH_DEVICE;
     if (!NT_SUCCESS(status))
         goto fail;
     stage = 2;

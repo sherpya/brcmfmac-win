@@ -1,10 +1,10 @@
 # brcmfmac-win
 
-A Windows XP NDIS 5.1 wireless miniport for the Broadcom BCM43143 USB FullMAC adapter. The INF matches `USB\VID_0A5C&PID_BD1E`. A cold adapter identifies itself as **Remote Download Wireless Adapter**. The PCIe and SDIO variants of the Linux driver use different transports and are outside the scope of this package.
+Wireless drivers for the Broadcom BCM43143 USB FullMAC adapter (`USB\VID_0A5C&PID_BD1E`). A cold adapter identifies itself as **Remote Download Wireless Adapter**. The project includes an NDIS 5.1 miniport for XP and an x64 WDI miniport tested on Windows 10 22H2. The same WDI build can be tested on Windows 11 x64. [Windows 10 and 11 installation](#windows-10-and-windows-11) · [XP installation](#install-on-xp)
 
 The XP interface is designed for Wireless Zero Configuration in infrastructure mode on 2.4 GHz. It implements open networks and WPA2 with AES-CCMP. XP handles Personal or 802.1X authentication and the four-way handshake, then sends the resulting keys to the miniport. The driver implements network scans, link indications, signal and link-rate queries, and Ethernet packet delivery over USB. See **Validation** for the test coverage.
 
-## Cross-build on Linux
+## Cross-build the XP driver on Linux
 
 Install GNU make 4.3 or later, MinGW-w64 GCC and binutils with the DDK headers, Python 3 and pefile. For example, on Debian:
 
@@ -70,4 +70,158 @@ The driver source uses the ISC license. The 397312-byte firmware is included unm
 
 ## Windows 10 and Windows 11
 
-The XP package uses the legacy 802.11-over-Ethernet interface, which Microsoft supported through Windows 7. A modern port needs a new Windows-facing driver layer and a WDK version compatible with its Visual Studio installation. WDI is an option for a Windows 10 target. WiFiCx is available starting with Windows 11. The BCM43143 boot protocol and firmware command handling are candidates for reuse. [NDIS compatibility](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/ndis-6-20-backward-compatibility) · [WDI design guide](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/wdi-miniport-driver-design-guide) · [WiFiCx overview](https://learn.microsoft.com/en-us/windows-hardware/drivers/netcx/wifi-wdf-class-extension-wificx)
+Build and test-sign the WDI driver once, then use the same package on both x64 test guests. Windows 10 22H2 hardware results are reported below. Windows 11 validation is pending.
+
+### Create a test certificate and sign the driver
+
+On the build machine, install Visual Studio with **Desktop development with C++** and matching Windows SDK and WDK builds. The tested toolchain uses VS 2026 and SDK/WDK build 28000 (kit directory `10.0.28000.0`). Open **Developer PowerShell for Visual Studio** in the repository root. [Microsoft WDK installation](https://learn.microsoft.com/en-us/windows-hardware/drivers/download-the-wdk)
+
+Create a code-signing certificate once under your build account. Its private key stays in that account's certificate store. [New-SelfSignedCertificate](https://learn.microsoft.com/en-us/powershell/module/pki/new-selfsignedcertificate)
+
+```powershell
+$certOptions = @{
+    Type              = 'CodeSigningCert'
+    Subject           = 'CN=brcmfmac-win WDI Test'
+    CertStoreLocation = 'Cert:\CurrentUser\My'
+    KeyExportPolicy   = 'NonExportable'
+    HashAlgorithm     = 'SHA256'
+}
+$cert = New-SelfSignedCertificate @certOptions
+$cert.Thumbprint
+```
+
+In the same shell, pass the certificate thumbprint to MSBuild. For later builds, you can select the same certificate again with `$cert = Get-Item "Cert:\CurrentUser\My\<thumbprint>"`, replacing `<thumbprint>` with the value printed above.
+
+```powershell
+msbuild wdi\brcmfmac.proj /p:Platform=x64 "/p:CertificateThumbprint=$($cert.Thumbprint)"
+```
+
+The project builds the SYS and PDB, validates the INF with InfVerif, signs the SYS, generates the catalog with Inf2Cat and signs the catalog. For a kit installed outside the default location, add `"/p:KitRoot=..."` pointing to the directory containing `Include`, `Lib`, `bin` and `tools`.
+
+Use the directory printed after **Signed package** in the build output (`build\wdi\package-*`). Copy that entire directory to each guest. It contains the SYS, INF, CAT, firmware, license notices and `brcmfmac-test.cer`, the public certificate used to verify this build. The matching PDB stays alongside the package directory on the build machine. The test guests only need Windows' built-in installation tools.
+
+### Prepare the test VM
+
+1. Shut down the dedicated test VM and take a snapshot. Enable a USB controller (xHCI was tested) and pass the dongle through to the guest. In Device Manager, check **Properties → Details → Hardware Ids** for `USB\VID_0A5C&PID_BD1E`.
+2. Record the Windows build (`winver`), Secure Boot state (`msinfo32`) and Memory Integrity setting (**Windows Security → Device security → Core isolation**). The Windows 10 run used Memory Integrity off. Leave the guest's current Memory Integrity setting in place for the first Windows 11 test. The SYS and catalog both carry a test signature.
+3. Open **PowerShell as administrator** in the guest and run the following command. If Secure Boot policy blocks the change, check that you have the guest's BitLocker recovery key if encryption is enabled, then disable Secure Boot in the **test VM's** firmware settings and retry. Restart the guest after the command succeeds. [Microsoft test-signing procedure](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/the-testsigning-boot-configuration-option)
+
+   ```powershell
+   bcdedit /set testsigning on
+   ```
+
+### Install the test-signed package
+
+After the guest reboots, open an elevated PowerShell. Confirm that the current boot entry shows `testsigning Yes`, then change to the package directory copied from the build machine.
+
+```powershell
+bcdedit /enum '{current}'
+$pkg = Read-Host 'Full path to the copied package directory'
+Set-Location -LiteralPath $pkg
+```
+
+Trust the package's public certificate in the guest, check both signatures, then install the INF with the dongle attached. Windows stages the firmware and its notices alongside the driver in the Driver Store. Save the **Published Name** (`oemNN.inf`) printed by PnPUtil for removal. [Test certificate installation](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/installing-a-test-certificate-on-a-test-computer) · [PnPUtil commands](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax)
+
+```powershell
+$cert = Import-Certificate -FilePath .\brcmfmac-test.cer -CertStoreLocation Cert:\LocalMachine\Root
+Import-Certificate -FilePath .\brcmfmac-test.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+foreach ($file in '.\brcmfmacwdi.sys', '.\brcmfmac.cat') {
+    $sig = Get-AuthenticodeSignature -LiteralPath $file
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $cert.Thumbprint) {
+        throw "Signature verification failed for $file"
+    }
+}
+Start-Service WlanSvc
+pnputil /add-driver .\brcmfmac.inf /install
+```
+
+### Verify the dongle
+
+Run these commands before connecting. Expect PnP problem code **0**, driver version **0.2.3.1**, and the known 2.4 GHz access point in the scan with its BSSID, channel and authentication type. On Windows 11, if Windows requests location access to list BSSIDs, review **Settings → Privacy & security → Location** in the test guest. [Windows WLAN location access](https://learn.microsoft.com/en-us/windows/win32/nativewifi/wi-fi-access-location-changes)
+
+```powershell
+$nic = Get-NetAdapter | Where-Object PnPDeviceID -like 'USB\VID_0A5C&PID_BD1E\*'
+Get-PnpDeviceProperty -InstanceId $nic.PnPDeviceID -KeyName DEVPKEY_Device_ProblemCode | Select-Object Data
+Get-CimInstance Win32_PnPSignedDriver | Where-Object DeviceID -eq $nic.PnPDeviceID | Select-Object InfName, DriverVersion
+netsh wlan show networks mode=bssid "interface=$($nic.Name)"
+```
+
+Select the Broadcom interface in the Windows Wi-Fi menu and connect to a **2.4 GHz WPA2-Personal/AES** network. Enter the passphrase in the Windows dialog. A cold replug can create a second interface with a separate profile list. Select the current Broadcom interface and save the profile there if Windows asks again.
+
+```powershell
+netsh wlan show interfaces
+$ip = Get-NetIPAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 |
+    Where-Object { $_.PrefixOrigin -eq 'Dhcp' -and $_.AddressState -eq 'Preferred' }
+$gateway = (Get-NetIPConfiguration -InterfaceIndex $nic.ifIndex).IPv4DefaultGateway.NextHop
+$ip | Select-Object InterfaceAlias, IPAddress, PrefixOrigin
+ping.exe -4 -n 4 -S $ip.IPAddress $gateway
+```
+
+Confirm WPA2-Personal and CCMP in the interface output, a preferred DHCP lease, and replies from the gateway. The source-bound ping lets the VM keep Ethernet connected. If installation fails, check `%windir%\inf\setupapi.dev.log` for the USB ID and **Event Viewer → Applications and Services Logs → Microsoft → Windows → CodeIntegrity → Operational** for signature or image-load errors.
+
+### Restore the test guest
+
+Restore the pre-test snapshot, or unplug the dongle and use an elevated PowerShell. Replace `oemNN.inf` with the published name recorded for this driver. If the certificate was added solely for this test, run the certificate commands from the copied package directory. If the guest was already in test mode for another driver, preserve its original setting.
+
+```powershell
+pnputil /delete-driver oemNN.inf /uninstall
+$testCert = Get-PfxCertificate -FilePath .\brcmfmac-test.cer
+certutil -delstore TrustedPublisher $testCert.Thumbprint
+certutil -delstore Root $testCert.Thumbprint
+bcdedit /set testsigning off
+```
+
+Restart the guest for the boot change to take effect. Restore any VM firmware settings changed for the test.
+
+### Windows 10 hardware results
+
+On Windows 10 Pro 22H2 x64 build 19045.7846 with VirtualBox xHCI, the initial probe (0.2.0.0)
+downloaded 397,312 bytes in 265 acknowledged writes and received postboot ID `0xa123`.
+It found 14 BSSIDs, including 13 with RSN information. On warm attachment the firmware
+returned the same postboot ID with zero download writes.
+
+Windows started driver 0.2.1.2 and listed 13 networks through `netsh wlan show networks mode=bssid`
+while the station was disconnected. Version 0.2.2.0 also started and listed 18 networks.
+It adds host-directed association, CCMP key installation, Ethernet/802.11 conversion and EAPOL
+transmission with per-frame firmware status. On 0.2.2.5 Windows rejected an intentionally wrong
+passphrase, then connected to the same channel-1 AP with WPA2-Personal/AES-CCMP and a valid
+credential. Both EAPOL replies received successful firmware TX statuses before the two
+successful ADD_CIPHER_KEYS commands. The Broadcom interface obtained a preferred IPv4 DHCP
+lease. Source-bound pings reached both its gateway and the LAN server.
+
+On 0.2.3.1 the dongle transferred 28 MiB down at 21.08 Mbit/s and 36 MiB up at
+28.35 Mbit/s in repeated 4 MiB requests. Both the gateway and the LAN server answered
+four of four pings. A longer repeat ended with 2,359,296 bytes missing from one download.
+Sustained download reliability is still under investigation. After physical removal under
+traffic the same package started on cold attachment with PnP problem code 0. It listed
+24 networks, including the test SSID. Windows assigned the cold USB serial a separate
+WLAN interface with its own profile list.
+### Hardware test tools
+
+With the repository on the guest, set `$pkg` to the full path of the signed package directory. Run this command from the repository root in an elevated PowerShell to install it and record a hardware run.
+
+```powershell
+.\tools\test-wdi.ps1 -Package $pkg
+```
+
+Each run writes the PnP and WLAN output, ETL and decoded events under `build/wdi/run-*`. Raw captures and transcripts can identify the machine and nearby networks. Keep them local and redact identifiers from excerpts before sharing.
+Inspect `FirmwareReady` for the boot result and `Command` for WDI completion status.
+The `TxStatusCapability` event records the original and negotiated firmware `tlv` masks and the
+result of restoring the original setting. The `Frame` event records the
+outcome of individual EAPOL sends. `ConnectRequest` records connection parameters without
+including passwords, keys or frame bodies.
+To capture a connection attempt, create an empty directory and run
+`tools\trace-wdi-connection.ps1 -Directory <directory>` from an elevated PowerShell. Connect
+using Windows, then run the same command with `-Stop`. The optional `-RetryLastProfile` switch
+asks WLAN AutoConfig to use the last profile on the Broadcom interface. Windows must already
+have saved that profile. This Windows 10 VirtualBox guest exposes no sleep or hibernate state
+according to `powercfg /a`.
+After connecting, `tools\test-wdi-link.ps1` checks the IPv4 DHCP address and gateway route, then
+pings the gateway. Pass `-Server <LAN-IPv4>` to also measure download and upload against
+`tools/xp-speedtest.py` on a LAN host. The script records results in `build/wdi/link-*` and
+checks the selected interface before transmitting.
+With Ethernet connected, use `-BindToDongle` to validate the source-specific route and bind
+the test traffic to the station's DHCP address. The transfer check also verifies the local
+address reported by curl. For a sustained test, specify `-TransferBytes 4194304 -DurationSeconds 30`.
+The duration applies to each direction. The client checks the byte count for every request.
+The [hardware acceptance matrix](PORTING.md#hardware-acceptance-tests) applies to both Windows versions.

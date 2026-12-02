@@ -173,6 +173,44 @@ APIs when supporting multiple Windows 11 releases. [WiFiCx architecture][wificx]
 
 ## Hardware acceptance tests
 
+On Windows 10 build 19045.7846, driver 0.2.2.3 associated with the selected channel-1 AP.
+The firmware supplied the real 99-byte association request and 180-byte response.
+The WDI client received three EAPOL frames and submitted three EAPOL replies during a deliberately
+incorrect-PSK run. Each transmit timed out waiting for a matching firmware TXSTATUS. The driver's
+`Frame` event had EtherType `0x888e`, tags `0x09000001` to `0x09000003` and result `-1` for
+those sends. Windows logged WLAN-AutoConfig event 11006 with reason `0x48005`. This prompted a
+check of the packet tag and radio outcome required when WDI sets
+`bTxCompleteRequired`. USB completion establishes transfer to the dongle only. The firmware's
+`tlv` iovar accepted the signalling flags and returned them on readback. A follow-up capture
+on 0.2.2.4 resolved the mismatch. Three 147-byte USB transfers completed successfully and
+the dongle returned TXSTATUS type 4 with words `1`, `2`, and `3`. These echo the slot and
+sequence. The firmware clears the host FIFO bits in the returned status. Build 0.2.2.5
+matches those two identifiers and decodes the status independently of the FIFO. Windows
+set `bTxCompleteRequired=0` on these specific EAPOL replies. [Frame replay with the observed TXSTATUS](tests/wdi-frame.c)
+
+On 0.2.2.5 the negative test finished without installing keys. The next attempt with the
+valid credential completed on the same adapter. The AP associated on channel 1, the firmware
+acknowledged both EAPOL replies, and both WDI add-key requests completed successfully.
+WLAN-AutoConfig event 8001 recorded WPA2-Personal/AES-CCMP, and the dongle acquired a
+preferred IPv4 DHCP lease.
+A preferred Ethernet route to the gateway was still present during this connection check.
+
+With the test sockets bound to the BCM43143 DHCP address, build 0.2.3.1 reached the
+gateway and LAN server (4/4 replies each). Repeated 4 MiB HTTP requests yielded
+21.08 Mbit/s down and 28.35 Mbit/s up over 28 MiB and 36 MiB, respectively.
+The server saw the Wi-Fi source address. A subsequent 30-second-per-direction run
+failed in download after receiving 1,835,008 of 4,194,304 bytes in one request.
+A separate socket probe reproduced a stalled download with an open TCP receive window.
+The cause remains undetermined.
+
+Physical removal during LAN traffic disconnected the warm interface. The cold
+USB instance started on the same driver (PnP event 410,
+problem code 0). Windows enumerated the station under a different WLAN interface GUID,
+which had no profile for the test AP. A subsequent scan listed 24 networks, including
+the test SSID. Check the USB instance and WLAN interface before and after a replug
+to detect a change of identity. This VM does not expose a sleep state. Windows 11 hardware
+acceptance is pending.
+
 Use the same physical dongle and a known 2.4 GHz WPA2-Personal/AES AP. The rows below are proposed tests for
 each new target. Record the OS build, USB controller and driver version, firmware digest and client version
 with each run. Keep the XP hardware results as the comparison point. [Existing validation](README.md#validation)

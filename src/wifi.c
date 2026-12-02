@@ -10,7 +10,7 @@
 #include "fwproto.h"
 
 #define WIFI_POOL_TAG 0x57465242U
-#define BCDC_HEADER_SIZE FIELD_OFFSET(struct brcm_bcdc, payload)
+#define BCDC_HEADER_SIZE ((ULONG)FIELD_OFFSET(struct brcm_bcdc, payload))
 #define BCDC_TX_LIMIT 1518U
 #define ESCAN_CACHE_SIZE 49152U
 #define ESCAN_TIMEOUT_100NS (15ULL * 10000000)
@@ -22,6 +22,7 @@
 struct brcm_wifi {
     struct brcm_usb *usb;
     struct brcm_bcdc ctl;
+    ULONG reply_size;
     USHORT reqid;
     ULONG auth, encryption, power, privacy;
     struct brcm_pmk_list pmkids;
@@ -34,6 +35,7 @@ struct brcm_wifi {
     ULONG association_generation;
     USHORT scan_id;
     ULONGLONG scan_until;
+    NTSTATUS scan_status;
     BOOLEAN first_bss;
     ULONG scan_count, scan_bytes;
     UCHAR scan[ESCAN_CACHE_SIZE];
@@ -123,6 +125,7 @@ static NTSTATUS exchange(struct brcm_wifi *w, ULONG cmd, BOOLEAN set, ULONG size
         }
         if (actual - BCDC_HEADER_SIZE < min_reply)
             return STATUS_DEVICE_DATA_ERROR;
+        w->reply_size = actual - BCDC_HEADER_SIZE;
         return STATUS_SUCCESS;
     }
     return STATUS_IO_TIMEOUT;
@@ -185,6 +188,34 @@ static NTSTATUS var_u32(struct brcm_wifi *w, const char *name, ULONG value)
     return iovar(w, TRUE, name, &value, sizeof(value));
 }
 
+/* Probe the firmware-signalling interface before a WDI port can issue TX.
+ * The USB bulk OUT completion alone cannot report a frame's radio outcome. */
+NTSTATUS brcm_wifi_probe_tx_signals(struct brcm_wifi *w, struct brcm_tx_signal_probe *p)
+{
+    const ULONG proptx = 0x0e; /* XONXOFF, CREDIT_STATUS and HOST_PROPTXSTATUS */
+    RtlZeroMemory(p, sizeof(*p));
+    p->enable_status = p->readback_status = p->restore_status = STATUS_NOT_SUPPORTED;
+    p->mode_status = iovar(w, FALSE, "wlfc_mode", &p->mode, sizeof(p->mode));
+    p->get_status = iovar(w, FALSE, "tlv", &p->original, sizeof(p->original));
+    p->get_bcme = (w->ctl.flags & 1) ? (LONG)w->ctl.status : 0;
+    /* Only change flags when we can restore the firmware's original state. */
+    if (!NT_SUCCESS(p->get_status))
+        return STATUS_SUCCESS;
+    p->enable_status = var_u32(w, "tlv", p->original | proptx);
+    p->enable_bcme = (w->ctl.flags & 1) ? (LONG)w->ctl.status : 0;
+    if (NT_SUCCESS(p->enable_status)) {
+        p->readback_status = iovar(w, FALSE, "tlv", &p->enabled, sizeof(p->enabled));
+        p->restore_status = var_u32(w, "tlv", p->original);
+        return p->restore_status;
+    }
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS brcm_wifi_tx_signals(struct brcm_wifi *w, ULONG flags)
+{
+    return var_u32(w, "tlv", flags);
+}
+
 static NTSTATUS configure_station(struct brcm_wifi *w)
 {
     static const UCHAR events[] = {BRCMF_E_SET_SSID,     BRCMF_E_DEAUTH, BRCMF_E_DEAUTH_IND,
@@ -221,7 +252,11 @@ NTSTATUS brcm_wifi_open(struct brcm_usb *usb, struct brcm_wifi **out, UCHAR mac[
     NTSTATUS status;
 
     *out = NULL;
+#ifdef BRCMF_WDI
+    w = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*w), WIFI_POOL_TAG);
+#else
     w = ExAllocatePoolWithTag(NonPagedPool, sizeof(*w), WIFI_POOL_TAG);
+#endif
     if (!w)
         return STATUS_INSUFFICIENT_RESOURCES;
     RtlZeroMemory(w, sizeof(*w));
@@ -301,6 +336,34 @@ static void lock_state(struct brcm_wifi *w)
     KeWaitForSingleObject(&w->state_lock, Executive, KernelMode, FALSE, NULL);
 }
 
+NTSTATUS brcm_wifi_channels(struct brcm_wifi *w, UCHAR channels[14], ULONG *count)
+{
+    ULONG i, n, channel, used = 0;
+    BOOLEAN seen[15] = {0};
+    /* WLC_GET_VALID_CHANNELS accepts the capacity followed by uint32 channels. */
+    ULONG capacity = 64;
+    ULONG length = (capacity + 1) * sizeof(ULONG);
+    NTSTATUS status;
+    *count = 0;
+    RtlZeroMemory(w->ctl.payload, length);
+    RtlCopyMemory(w->ctl.payload, &capacity, sizeof(capacity));
+    status = exchange(w, BRCMF_C_GET_VALID_CHANNELS, FALSE, length, sizeof(ULONG));
+    if (!NT_SUCCESS(status))
+        return status;
+    n = get_le32(w->ctl.payload);
+    if (n > capacity || n > w->reply_size / sizeof(ULONG) - 1)
+        return STATUS_DEVICE_DATA_ERROR;
+    for (i = 0; i < n; ++i) {
+        channel = get_le32(w->ctl.payload + (i + 1) * sizeof(ULONG));
+        if (frequency_khz(channel) && !seen[channel]) {
+            seen[channel] = TRUE;
+            channels[used++] = (UCHAR)channel;
+        }
+    }
+    *count = used;
+    return used ? STATUS_SUCCESS : STATUS_DEVICE_DATA_ERROR;
+}
+
 NTSTATUS brcm_wifi_reset(struct brcm_wifi *w)
 {
     NTSTATUS status;
@@ -347,7 +410,7 @@ NTSTATUS brcm_wifi_reset(struct brcm_wifi *w)
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS set_radio(struct brcm_wifi *w, BOOLEAN off)
+NTSTATUS brcm_wifi_radio(struct brcm_wifi *w, BOOLEAN off)
 {
     NTSTATUS status;
     if (w->radio_off == off)
@@ -358,13 +421,15 @@ static NTSTATUS set_radio(struct brcm_wifi *w, BOOLEAN off)
     return status;
 }
 
-static NTSTATUS start_scan(struct brcm_wifi *w)
+NTSTATUS brcm_wifi_scan(struct brcm_wifi *w, BOOLEAN passive, const UCHAR *ssid, UCHAR ssid_length)
 {
     struct brcm_escan_request req = {0};
     ULONGLONG now = KeQueryInterruptTime();
     NTSTATUS status;
 
-    status = set_radio(w, FALSE);
+    if (ssid_length > sizeof(req.ssid.bytes) || (ssid_length && !ssid))
+        return STATUS_INVALID_PARAMETER;
+    status = brcm_wifi_radio(w, FALSE);
     if (!NT_SUCCESS(status))
         return status;
     lock_state(w);
@@ -378,6 +443,10 @@ static NTSTATUS start_scan(struct brcm_wifi *w)
     KeReleaseMutex(&w->state_lock, FALSE);
     req.version = 1;
     req.action = 1;
+    req.scan_type = passive ? 1 : 0;
+    req.ssid.length = ssid_length;
+    if (ssid_length)
+        RtlCopyMemory(req.ssid.bytes, ssid, ssid_length);
     req.bss_type = 2; /* DOT11_BSSTYPE_ANY */
     RtlFillMemory(req.bssid, 6, 0xff);
     req.probes = req.active_time = req.passive_time = req.home_time = -1;
@@ -466,12 +535,47 @@ static void escan_event(struct brcm_wifi *w, ULONG status, const UCHAR *data, UL
         if (length >= 12 && get_le32(data) <= length && get_le32(data) >= 12 && get_le16(data + 10) == 1)
             add_bss(w, data + 12, get_le32(data) - 12);
     } else {
+        w->scan_status = status ? STATUS_UNSUCCESSFUL : STATUS_SUCCESS;
         if (status == 0 && w->first_bss)
             w->scan_bytes = w->scan_count = 0;
         w->scan_until = 0;
     }
 done:
     KeReleaseMutex(&w->state_lock, FALSE);
+}
+
+NTSTATUS brcm_wifi_scan_status(struct brcm_wifi *w)
+{
+    NTSTATUS status;
+    lock_state(w);
+    status = w->scan_until ? STATUS_PENDING : w->scan_status;
+    KeReleaseMutex(&w->state_lock, FALSE);
+    return status;
+}
+
+void brcm_wifi_end_scan(struct brcm_wifi *w)
+{
+    lock_state(w);
+    w->scan_until = 0;
+    w->scan_status = STATUS_CANCELLED;
+    KeReleaseMutex(&w->state_lock, FALSE);
+}
+
+NTSTATUS brcm_wifi_visit_bss(struct brcm_wifi *w, brcm_bss_visitor *visit, void *context)
+{
+    ULONG offset = 0;
+    NTSTATUS status = STATUS_SUCCESS;
+    lock_state(w);
+    while (offset < w->scan_bytes) {
+        const NDIS_WLAN_BSSID_EX *entry = (const NDIS_WLAN_BSSID_EX *)(w->scan + offset);
+        status = visit(context, entry->MacAddress, entry->Configuration.DSConfig, entry->Rssi,
+                       entry->IEs, entry->IELength);
+        if (!NT_SUCCESS(status))
+            break;
+        offset += entry->Length;
+    }
+    KeReleaseMutex(&w->state_lock, FALSE);
+    return status;
 }
 
 BOOLEAN brcm_wifi_rx(struct brcm_wifi *w, PUCHAR *frame, PULONG length, PBOOLEAN connected, PBOOLEAN link_changed)
@@ -531,6 +635,68 @@ BOOLEAN brcm_wifi_rx(struct brcm_wifi *w, PUCHAR *frame, PULONG length, PBOOLEAN
     }
     KeReleaseMutex(&w->state_lock, FALSE);
     return FALSE;
+}
+
+static BOOLEAN valid_assoc_ies(const UCHAR *ies, ULONG n, BOOLEAN *wmm)
+{
+    ULONG pos = 0;
+    while (pos < n) {
+        ULONG len;
+        if (n - pos < 2 || (len = ies[pos + 1]) > n - pos - 2)
+            return FALSE;
+        if (ies[pos] == 221 && len >= 6 && RtlCompareMemory(ies + pos + 2, "\x00\x50\xf2\x02", 4) == 4)
+            *wmm = TRUE;
+        pos += len + 2;
+    }
+    return TRUE;
+}
+
+static NTSTATUS assoc_body(struct brcm_wifi *w, const char *name, ULONG declared, const UCHAR *fixed,
+                           ULONG fixed_len, UCHAR out[2304], ULONG *out_len, BOOLEAN *wmm)
+{
+    NTSTATUS rc;
+    ULONG actual, n;
+    if (declared < fixed_len || declared > 2304)
+        return STATUS_DEVICE_DATA_ERROR;
+    rc = iovar_buffer(w, FALSE, name, out, 0, declared);
+    if (!NT_SUCCESS(rc)) return rc;
+    actual = w->reply_size;
+    n = declared - fixed_len;
+    /* wl_assoc_info_t includes the fixed fields in req_len/resp_len. Some
+     * firmware reports the IE-only length and returns exactly that many bytes. */
+    if (actual == declared && declared <= 2304 - fixed_len)
+        n = declared;
+    if (n > actual || !valid_assoc_ies(w->ctl.payload, n, wmm))
+        return STATUS_DEVICE_DATA_ERROR;
+    RtlCopyMemory(out, fixed, fixed_len);
+    RtlCopyMemory(out + fixed_len, w->ctl.payload, n);
+    *out_len = fixed_len + n;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS brcm_wifi_assoc_frames(struct brcm_wifi *w, struct brcm_assoc_frames *f)
+{
+    /* Broadcom wl_assoc_info_t packs dot11_assoc_req, the previous AP's
+     * address for reassociation, and dot11_assoc_resp after three u32s. */
+    UCHAR info[28] = {0};
+    NTSTATUS rc = iovar_buffer(w, FALSE, "assoc_info", info, 8, 512);
+    BOOLEAN tx_wmm = FALSE, rx_wmm = FALSE;
+    if (!NT_SUCCESS(rc)) return rc;
+    f->info_bytes = w->reply_size;
+    f->declared_req = get_le32(info);
+    f->declared_resp = get_le32(info + 4);
+    if (w->reply_size < sizeof(info)) return STATUS_NOT_SUPPORTED;
+    RtlCopyMemory(info, w->ctl.payload, sizeof(info));
+    f->reassoc = (BOOLEAN)(get_le32(info + 8) & 1);
+    f->response_aid = get_le16(info + 26) & 0x3fff;
+    if (!get_le16(info + 14) || get_le16(info + 24) || !f->response_aid || f->response_aid > 2007)
+        return STATUS_NOT_SUPPORTED;
+    rc = assoc_body(w, "assoc_req_ies", f->declared_req, info + 12, f->reassoc ? 10 : 4,
+                    f->request, &f->req_bytes, &tx_wmm);
+    if (NT_SUCCESS(rc))
+        rc = assoc_body(w, "assoc_resp_ies", f->declared_resp, info + 22, 6, f->response, &f->resp_bytes, &rx_wmm);
+    f->wmm = tx_wmm && rx_wmm;
+    return rc;
 }
 
 static NDIS_STATUS write_result(PVOID buffer, ULONG length, PULONG used, PULONG needed, const void *value, ULONG size)
@@ -703,7 +869,7 @@ static NTSTATUS disassociate(struct brcm_wifi *w)
     return set_cmd(w, BRCMF_C_DISASSOC, &scb, sizeof(scb));
 }
 
-static NTSTATUS join(struct brcm_wifi *w, const NDIS_802_11_SSID *ssid)
+static NTSTATUS join(struct brcm_wifi *w, const NDIS_802_11_SSID *ssid, const UCHAR *pmkid)
 {
     /* RSN with CCMP, one AKM and room for one BSSID-specific PMKID. */
     UCHAR rsn[40] = {48, 20, 1, 0, 0, 15, 172, 4, 1, 0, 0, 15, 172, 4, 1, 0, 0, 15, 172, 2, 0, 0};
@@ -727,7 +893,7 @@ static NTSTATUS join(struct brcm_wifi *w, const NDIS_802_11_SSID *ssid)
         if (!NT_SUCCESS(status))
             return status;
     }
-    status = set_radio(w, FALSE);
+    status = brcm_wifi_radio(w, FALSE);
     if (!NT_SUCCESS(status))
         return status;
     InterlockedExchange(&w->pairwise_key, 0);
@@ -740,15 +906,18 @@ static NTSTATUS join(struct brcm_wifi *w, const NDIS_802_11_SSID *ssid)
         if (!NT_SUCCESS(status))
             return status;
         for (i = 0; i < w->pmkids.count; ++i) {
-            const BSSID_INFO *entry = &w->pmkids.entries[i];
-            if (RtlCompareMemory(w->target_bssid, entry->BSSID, 6) == 6) {
-                rsn[22] = 1;
-                RtlCopyMemory(rsn + 24, entry->PMKID, sizeof(entry->PMKID));
-                rsn_len = sizeof(rsn);
-                rsn[1] = (UCHAR)(rsn_len - 2);
+            const struct brcm_pmkid *entry = &w->pmkids.entries[i];
+            if (RtlCompareMemory(w->target_bssid, entry->bssid, 6) == 6) {
+                pmkid = entry->pmkid;
                 break;
             }
         }
+    }
+    if (secure && pmkid) {
+        rsn[22] = 1;
+        RtlCopyMemory(rsn + 24, pmkid, 16);
+        rsn_len = sizeof(rsn);
+        rsn[1] = (UCHAR)(rsn_len - 2);
     }
     status = iovar(w, TRUE, "wpaie", rsn, secure ? rsn_len : 0);
     if (!NT_SUCCESS(status))
@@ -841,6 +1010,79 @@ static NDIS_STATUS update_key(struct brcm_wifi *w, BOOLEAN add, const UCHAR *inp
     return NDIS_STATUS_SUCCESS;
 }
 
+NTSTATUS brcm_wifi_associate(struct brcm_wifi *w, const UCHAR *ssid, ULONG length,
+                             const UCHAR bssid[6], BOOLEAN secure, BOOLEAN exclude_unencrypted, const UCHAR *pmkid)
+{
+    NDIS_802_11_SSID target = {0};
+    NTSTATUS status;
+    if (!length || length > sizeof(target.Ssid) || (bssid[0] & 1))
+        return STATUS_INVALID_PARAMETER;
+    status = set_u32(w, BRCMF_C_SET_WEP_RESTRICT, exclude_unencrypted);
+    if (!NT_SUCCESS(status))
+        return status;
+    w->auth = secure ? Ndis802_11AuthModeWPA2PSK : Ndis802_11AuthModeOpen;
+    w->encryption = secure ? Ndis802_11Encryption3Enabled : Ndis802_11EncryptionDisabled;
+    RtlCopyMemory(w->target_bssid, bssid, 6);
+    RtlCopyMemory(target.Ssid, ssid, length);
+    target.SsidLength = length;
+    return join(w, &target, pmkid);
+}
+
+NTSTATUS brcm_wifi_leave(struct brcm_wifi *w)
+{
+    NTSTATUS status = disassociate(w);
+    lock_state(w);
+    ++w->association_generation;
+    InterlockedExchange(&w->linked, 0);
+    InterlockedExchange(&w->pairwise_key, 0);
+    RtlZeroMemory(w->associated_bssid, 6);
+    KeReleaseMutex(&w->state_lock, FALSE);
+    return status;
+}
+
+NTSTATUS brcm_wifi_association_status(struct brcm_wifi *w, UCHAR bssid[6])
+{
+    NTSTATUS status;
+    lock_state(w);
+    status = w->joining ? STATUS_PENDING : w->linked ? STATUS_SUCCESS : STATUS_CONNECTION_REFUSED;
+    if (status == STATUS_SUCCESS)
+        RtlCopyMemory(bssid, w->associated_bssid, 6);
+    KeReleaseMutex(&w->state_lock, FALSE);
+    return status;
+}
+
+NDIS_STATUS brcm_wifi_station_key(struct brcm_wifi *w, BOOLEAN add, BOOLEAN pairwise, ULONG id,
+                                  const UCHAR peer[6], const UCHAR *key, const UCHAR *rsc)
+{
+    union {
+        NDIS_802_11_KEY key;
+        UCHAR bytes[FIELD_OFFSET(NDIS_802_11_KEY, KeyMaterial) + CCMP_KEY_SIZE];
+        NDIS_802_11_REMOVE_KEY remove;
+    } buf = {0};
+    ULONG used = 0, needed = 0, n, flags = id | (pairwise ? 0x40000000U : 0);
+    NDIS_STATUS rc;
+    if (id > 3 || (add && !key))
+        return NDIS_STATUS_INVALID_DATA;
+    if (add) {
+        n = sizeof(buf.bytes);
+        buf.key.Length = n;
+        buf.key.KeyIndex = flags | (pairwise ? 0x80000000U : 0) | (rsc ? 0x20000000U : 0);
+        buf.key.KeyLength = CCMP_KEY_SIZE;
+        RtlCopyMemory(buf.key.BSSID, peer, 6);
+        RtlCopyMemory(buf.bytes + FIELD_OFFSET(NDIS_802_11_KEY, KeyMaterial), key, CCMP_KEY_SIZE);
+        if (rsc)
+            RtlCopyMemory(&buf.key.KeyRSC, rsc, 6);
+    } else {
+        n = sizeof(buf.remove);
+        buf.remove.Length = n;
+        buf.remove.KeyIndex = flags;
+        RtlCopyMemory(buf.remove.BSSID, peer, 6);
+    }
+    rc = update_key(w, add, buf.bytes, n, &used, &needed);
+    RtlSecureZeroMemory(&buf, sizeof(buf));
+    return rc;
+}
+
 static NDIS_STATUS set_oid(struct brcm_wifi *w, NDIS_OID oid, const UCHAR *data, ULONG len, PULONG used, PULONG needed)
 {
     ULONG size, value;
@@ -871,13 +1113,13 @@ static NDIS_STATUS set_oid(struct brcm_wifi *w, NDIS_OID oid, const UCHAR *data,
         return NDIS_STATUS_SUCCESS;
     }
     case OID_802_11_BSSID_LIST_SCAN:
-        status = start_scan(w);
+        status = brcm_wifi_scan(w, FALSE, NULL, 0);
         break;
     case OID_802_11_DISASSOCIATE:
         if (w->linked || w->joining)
             status = disassociate(w);
         if (NT_SUCCESS(status))
-            status = set_radio(w, TRUE);
+            status = brcm_wifi_radio(w, TRUE);
         break;
     case OID_802_11_ADD_KEY:
     case OID_802_11_REMOVE_KEY:
@@ -888,7 +1130,7 @@ static NDIS_STATUS set_oid(struct brcm_wifi *w, NDIS_OID oid, const UCHAR *data,
             goto short_input;
         if (get_le32(data) > NDIS_802_11_LENGTH_SSID)
             return NDIS_STATUS_INVALID_DATA;
-        status = join(w, (const NDIS_802_11_SSID *)data);
+        status = join(w, (const NDIS_802_11_SSID *)data, NULL);
         break;
     case OID_802_11_BSSID:
         size = 6;
