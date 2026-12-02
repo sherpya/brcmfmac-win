@@ -16,7 +16,6 @@
 #define ESCAN_TIMEOUT_100NS (15ULL * 10000000)
 #define EVENT_HEADER_SIZE 72U
 #define BROADCOM_ETHERTYPE 0x886c
-#define CCMP_KEY_SIZE 16
 #define MAX_MULTICAST 32U
 
 struct brcm_wifi {
@@ -63,6 +62,7 @@ const NDIS_OID brcm_wifi_oids[] = {OID_802_11_BSSID,
                                    OID_802_11_POWER_MODE,
                                    OID_802_11_BSSID_LIST};
 const UINT brcm_wifi_oid_count = RTL_NUMBER_OF(brcm_wifi_oids);
+const UCHAR brcm_wifi_legacy_rates[12] = {2, 4, 11, 22, 12, 18, 24, 36, 48, 72, 96, 108};
 
 static ULONG get_le32(const UCHAR *p)
 {
@@ -365,7 +365,7 @@ NDIS_STATUS brcm_wifi_filter(struct brcm_wifi *w, ULONG filter, const UCHAR *mul
     return NDIS_STATUS_SUCCESS;
 }
 
-static ULONG frequency_khz(ULONG channel)
+ULONG brcm_wifi_frequency_khz(ULONG channel)
 {
     if (channel == 14)
         return 2484000;
@@ -398,7 +398,7 @@ NTSTATUS brcm_wifi_channels(struct brcm_wifi *w, UCHAR channels[14], ULONG *coun
         return STATUS_DEVICE_DATA_ERROR;
     for (i = 0; i < n; ++i) {
         channel = get_le32(w->ctl.payload + (i + 1) * sizeof(ULONG));
-        if (frequency_khz(channel) && !seen[channel]) {
+        if (brcm_wifi_frequency_khz(channel) && !seen[channel]) {
             seen[channel] = TRUE;
             channels[used++] = (UCHAR)channel;
         }
@@ -520,7 +520,7 @@ static void add_bss(struct brcm_wifi *w, const UCHAR *data, ULONG length)
         b.ie_offset < min_bss || b.ie_offset > length || b.ie_length > length - b.ie_offset ||
         b.ie_length > sizeof(w->scan) || !(b.capability & 1))
         return;
-    frequency = frequency_khz(b.ctl_ch ? b.ctl_ch : (b.chanspec & 0xff));
+    frequency = brcm_wifi_frequency_khz(b.ctl_ch ? b.ctl_ch : (b.chanspec & 0xff));
     if (!frequency)
         return;
     /* A beacon/probe response must contain only complete variable IEs. */
@@ -864,9 +864,8 @@ static NDIS_STATUS query_oid(struct brcm_wifi *w, NDIS_OID oid, PVOID out, ULONG
         value = w->power;
         break;
     case OID_802_11_SUPPORTED_RATES: {
-        /* BCM43143 2.4 GHz legacy rates in 500 kb/s units, padded to
-         * NDIS_802_11_RATES_EX as required for OFDM24. */
-        static const UCHAR rates[16] = {2, 4, 11, 22, 12, 18, 24, 36, 48, 72, 96, 108};
+        NDIS_802_11_RATES_EX rates = {0};
+        RtlCopyMemory(rates, brcm_wifi_legacy_rates, sizeof(brcm_wifi_legacy_rates));
         return write_result(out, len, used, needed, rates, sizeof(rates));
     }
     case OID_802_11_CONFIGURATION: {
@@ -877,7 +876,7 @@ static NDIS_STATUS query_oid(struct brcm_wifi *w, NDIS_OID oid, PVOID out, ULONG
         if (!NT_SUCCESS(get_cmd(w, BRCMF_C_GET_CHANNEL, channels, sizeof(channels))) ||
             !NT_SUCCESS(get_cmd(w, BRCMF_C_GET_BCNPRD, &config.BeaconPeriod, sizeof(ULONG))))
             return NDIS_STATUS_FAILURE;
-        config.DSConfig = frequency_khz(channels[0]);
+        config.DSConfig = brcm_wifi_frequency_khz(channels[0]);
         return write_result(out, len, used, needed, &config, sizeof(config));
     }
     case OID_802_11_SSID: {
@@ -984,28 +983,17 @@ static NTSTATUS join(struct brcm_wifi *w, const NDIS_802_11_SSID *ssid, const UC
     return status;
 }
 
-static NDIS_STATUS update_key(struct brcm_wifi *w, BOOLEAN add, const UCHAR *input, ULONG len, PULONG used,
-                              PULONG needed)
+NDIS_STATUS brcm_wifi_station_key(struct brcm_wifi *w, BOOLEAN add, BOOLEAN pairwise, ULONG id,
+                                  const UCHAR peer[6], const UCHAR *material, ULONG length, const UCHAR *rsc)
 {
     struct brcm_wsec_key key = {0};
-    ULONG min_len, declared, flags, generation;
+    ULONG generation;
     static const UCHAR broadcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
-    const UCHAR *peer;
-    BOOLEAN pairwise;
     NTSTATUS status;
 
-    min_len = add ? FIELD_OFFSET(NDIS_802_11_KEY, KeyMaterial) + CCMP_KEY_SIZE : sizeof(NDIS_802_11_REMOVE_KEY);
-    if (len < min_len) {
-        *needed = min_len;
-        return NDIS_STATUS_INVALID_LENGTH;
-    }
-    declared = get_le32(input);
-    flags = get_le32(input + 4);
-    if (declared < min_len || declared > len || (flags & 0x1ffffffcU))
+    if (id > 3 || (add && !material))
         return NDIS_STATUS_INVALID_DATA;
-    key.index = flags & 3;
-    pairwise = !!(flags & 0x40000000U);
-    peer = input + (add ? FIELD_OFFSET(NDIS_802_11_KEY, BSSID) : FIELD_OFFSET(NDIS_802_11_REMOVE_KEY, BSSID));
+    key.index = id;
     lock_state(w);
     generation = w->association_generation;
     if (add && (!w->linked || (RtlCompareMemory(peer, w->associated_bssid, 6) != 6 &&
@@ -1022,16 +1010,14 @@ static NDIS_STATUS update_key(struct brcm_wifi *w, BOOLEAN add, const UCHAR *inp
         key.flags = 2; /* BRCMF_PRIMARY_KEY, firmware default key table */
     }
     if (add) {
-        if (w->encryption != Ndis802_11Encryption3Enabled ||
-            get_le32(input + FIELD_OFFSET(NDIS_802_11_KEY, KeyLength)) != CCMP_KEY_SIZE)
+        if (w->encryption != Ndis802_11Encryption3Enabled || length != BRCMF_CCMP_KEY_SIZE)
             return NDIS_STATUS_INVALID_DATA;
-        key.length = CCMP_KEY_SIZE;
+        key.length = length;
         key.algorithm = 4; /* CRYPTO_ALGO_AES_CCM */
-        RtlCopyMemory(key.data, input + FIELD_OFFSET(NDIS_802_11_KEY, KeyMaterial), CCMP_KEY_SIZE);
-        if (flags & 0x20000000U) {
-            const UCHAR *seq = input + FIELD_OFFSET(NDIS_802_11_KEY, KeyRSC);
-            key.rx_iv_low = get_le16(seq);
-            key.rx_iv_high = get_le32(seq + 2);
+        RtlCopyMemory(key.data, material, length);
+        if (rsc) {
+            key.rx_iv_low = get_le16(rsc);
+            key.rx_iv_high = get_le32(rsc + 2);
             key.iv_initialized = 1;
         }
     }
@@ -1049,7 +1035,6 @@ static NDIS_STATUS update_key(struct brcm_wifi *w, BOOLEAN add, const UCHAR *inp
         InterlockedExchange(&w->pairwise_key, add);
     KeReleaseMutex(&w->state_lock, FALSE);
     DbgPrint("brcmfmac: %s %s CCMP key\n", add ? "installed" : "removed", pairwise ? "pairwise" : "group");
-    *used = declared;
     return NDIS_STATUS_SUCCESS;
 }
 
@@ -1094,35 +1079,35 @@ NTSTATUS brcm_wifi_association_status(struct brcm_wifi *w, UCHAR bssid[6])
     return status;
 }
 
-NDIS_STATUS brcm_wifi_station_key(struct brcm_wifi *w, BOOLEAN add, BOOLEAN pairwise, ULONG id,
-                                  const UCHAR peer[6], const UCHAR *key, const UCHAR *rsc)
+static NDIS_STATUS set_key_oid(struct brcm_wifi *w, BOOLEAN add, const UCHAR *input, ULONG len,
+                               PULONG used, PULONG needed)
 {
-    union {
-        NDIS_802_11_KEY key;
-        UCHAR bytes[FIELD_OFFSET(NDIS_802_11_KEY, KeyMaterial) + CCMP_KEY_SIZE];
-        NDIS_802_11_REMOVE_KEY remove;
-    } buf = {0};
-    ULONG used = 0, needed = 0, n, flags = id | (pairwise ? 0x40000000U : 0);
+    ULONG minimum = add ? FIELD_OFFSET(NDIS_802_11_KEY, KeyMaterial) + BRCMF_CCMP_KEY_SIZE :
+                          sizeof(NDIS_802_11_REMOVE_KEY);
+    ULONG declared, flags, key_length = 0;
+    const UCHAR *peer, *material = NULL, *rsc = NULL;
     NDIS_STATUS rc;
-    if (id > 3 || (add && !key))
+
+    if (len < minimum) {
+        *needed = minimum;
+        return NDIS_STATUS_INVALID_LENGTH;
+    }
+    declared = get_le32(input);
+    flags = get_le32(input + 4);
+    if (declared < minimum || declared > len || (flags & 0x1ffffffcU))
         return NDIS_STATUS_INVALID_DATA;
     if (add) {
-        n = sizeof(buf.bytes);
-        buf.key.Length = n;
-        buf.key.KeyIndex = flags | (pairwise ? 0x80000000U : 0) | (rsc ? 0x20000000U : 0);
-        buf.key.KeyLength = CCMP_KEY_SIZE;
-        RtlCopyMemory(buf.key.BSSID, peer, 6);
-        RtlCopyMemory(buf.bytes + FIELD_OFFSET(NDIS_802_11_KEY, KeyMaterial), key, CCMP_KEY_SIZE);
-        if (rsc)
-            RtlCopyMemory(&buf.key.KeyRSC, rsc, 6);
+        peer = input + FIELD_OFFSET(NDIS_802_11_KEY, BSSID);
+        key_length = get_le32(input + FIELD_OFFSET(NDIS_802_11_KEY, KeyLength));
+        material = input + FIELD_OFFSET(NDIS_802_11_KEY, KeyMaterial);
+        if (flags & 0x20000000U)
+            rsc = input + FIELD_OFFSET(NDIS_802_11_KEY, KeyRSC);
     } else {
-        n = sizeof(buf.remove);
-        buf.remove.Length = n;
-        buf.remove.KeyIndex = flags;
-        RtlCopyMemory(buf.remove.BSSID, peer, 6);
+        peer = input + FIELD_OFFSET(NDIS_802_11_REMOVE_KEY, BSSID);
     }
-    rc = update_key(w, add, buf.bytes, n, &used, &needed);
-    RtlSecureZeroMemory(&buf, sizeof(buf));
+    rc = brcm_wifi_station_key(w, add, !!(flags & 0x40000000U), flags & 3, peer, material, key_length, rsc);
+    if (rc == NDIS_STATUS_SUCCESS)
+        *used = declared;
     return rc;
 }
 
@@ -1166,7 +1151,7 @@ static NDIS_STATUS set_oid(struct brcm_wifi *w, NDIS_OID oid, const UCHAR *data,
         break;
     case OID_802_11_ADD_KEY:
     case OID_802_11_REMOVE_KEY:
-        return update_key(w, oid == OID_802_11_ADD_KEY, data, len, used, needed);
+        return set_key_oid(w, oid == OID_802_11_ADD_KEY, data, len, used, needed);
     case OID_802_11_SSID:
         size = sizeof(NDIS_802_11_SSID);
         if (len < size)

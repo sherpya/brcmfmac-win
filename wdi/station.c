@@ -199,7 +199,7 @@ static NDIS_STATUS connect(struct command *c, WDI_TASK_CONNECT_PARAMETERS *args)
 }
 
 static NDIS_STATUS key(struct adapter *a, BOOLEAN add, const WDI_CIPHER_KEY_TYPE_STRUCT *type, ULONG id,
-                       const WDI_MAC_ADDRESS *address, const UCHAR *material, const UCHAR *rsc)
+                       const WDI_MAC_ADDRESS *address, const UCHAR *material, ULONG length, const UCHAR *rsc)
 {
     static const UCHAR group[6] = {255,255,255,255,255,255};
     BOOLEAN pairwise = type->KeyType == WDI_CIPHER_KEY_TYPE_PAIRWISE_KEY;
@@ -209,7 +209,7 @@ static NDIS_STATUS key(struct adapter *a, BOOLEAN add, const WDI_CIPHER_KEY_TYPE
         (!pairwise && type->KeyType != WDI_CIPHER_KEY_TYPE_GROUP_KEY) || type->Static ||
         (pairwise && (!a->peer || RtlCompareMemory(peer, a->bssid.Address, 6) != 6)))
         return NDIS_STATUS_NOT_SUPPORTED;
-    rc = brcm_wifi_station_key(a->wifi, add, pairwise, id, peer, material, rsc);
+    rc = brcm_wifi_station_key(a->wifi, add, pairwise, id, peer, material, length, rsc);
     if (rc == NDIS_STATUS_SUCCESS && pairwise)
         a->pairwise = add;
     return rc;
@@ -245,11 +245,12 @@ NDIS_STATUS brcm_station_request(struct command *c)
         rc = ParseWdiSetAddCipherKeysToIhv(c->size, c->input, &a->tlv, &p);
         for (i = 0; rc == NDIS_STATUS_SUCCESS && i < p.SetCipherKey.ElementCount; ++i) {
             WDI_SET_ADD_CIPHER_KEYS_CONTAINER *k = &p.SetCipherKey.pElements[i];
-            if (!k->Optional.CCMPKey_IsPresent || k->CCMPKey.ElementCount != 16)
+            if (!k->Optional.CCMPKey_IsPresent || k->CCMPKey.ElementCount != BRCMF_CCMP_KEY_SIZE)
                 rc = NDIS_STATUS_INVALID_DATA;
             else rc = key(a, TRUE, &k->CipherKeyTypeInfo, k->CipherKeyID.CipherKeyID,
                           k->Optional.PeerMacAddress_IsPresent ? &k->PeerMacAddress : NULL,
-                          k->CCMPKey.pElements, k->Optional.ReceiveSequenceCount_IsPresent ? k->ReceiveSequenceCount.ReceiveSequenceCount : NULL);
+                          k->CCMPKey.pElements, k->CCMPKey.ElementCount,
+                          k->Optional.ReceiveSequenceCount_IsPresent ? k->ReceiveSequenceCount.ReceiveSequenceCount : NULL);
         }
         CleanupParsedWdiSetAddCipherKeysToIhv(&p);
         return rc;
@@ -260,7 +261,7 @@ NDIS_STATUS brcm_station_request(struct command *c)
         for (i = 0; rc == NDIS_STATUS_SUCCESS && i < p.CipherKeyInfo.ElementCount; ++i) {
             WDI_SET_DELETE_CIPHER_KEYS_CONTAINER *k = &p.CipherKeyInfo.pElements[i];
             rc = key(a, FALSE, &k->CipherKeyTypeInfo, k->CipherKeyID.CipherKeyID,
-                     k->Optional.PeerMacAddress_IsPresent ? &k->PeerMacAddress : NULL, NULL, NULL);
+                     k->Optional.PeerMacAddress_IsPresent ? &k->PeerMacAddress : NULL, NULL, 0, NULL);
         }
         CleanupParsedWdiSetDeleteCipherKeysToIhv(&p);
         return rc;

@@ -12,8 +12,7 @@ NDIS_STATUS brcm_capabilities(struct adapter *a, ULONG *length, UCHAR **output)
         { WDI_AUTH_ALGO_RSNA_PSK, WDI_CIPHER_ALGO_CCMP }
     };
     static CHAR firmware[] = "brcmfmac43143";
-    static const UCHAR rates[] = {2,4,11,22,12,18,24,36,48,72,96,108};
-    WDI_DATA_RATE_LIST rate_list[RTL_NUMBER_OF(rates)] = {0};
+    WDI_DATA_RATE_LIST rate_list[RTL_NUMBER_OF(brcm_wifi_legacy_rates)] = {0};
     WDI_PHY_TYPE type = WDI_PHY_TYPE_ERP;
     WDI_PHY_INFO_CONTAINER phy = {0};
     WDI_BAND_INFO_CONTAINER band = {0};
@@ -71,7 +70,7 @@ NDIS_STATUS brcm_capabilities(struct adapter *a, ULONG *length, UCHAR **output)
     band.ChannelWidthList.pElements = &width;
     for (i = 0; i < count; ++i) {
         map[i].ChannelNumber = channels[i];
-        map[i].ChannelCenterFrequency = channels[i] == 14 ? 2484 : 2407 + 5 * channels[i];
+        map[i].ChannelCenterFrequency = brcm_wifi_frequency_khz(channels[i]) / 1000;
     }
     band.ValidChannelTypes.ElementCount = count;
     band.ValidChannelTypes.pElements = map;
@@ -82,11 +81,11 @@ NDIS_STATUS brcm_capabilities(struct adapter *a, ULONG *length, UCHAR **output)
     phy.PhyCapabilities.MPDUMaxLength = 2346;
     phy.TxPowerLevelList.ElementCount = 1;
     phy.TxPowerLevelList.pElements = &minimum_power_mw;
-    for (i = 0; i < RTL_NUMBER_OF(rates); ++i) {
+    for (i = 0; i < RTL_NUMBER_OF(rate_list); ++i) {
         rate_list[i].DataRateFlag = WDI_DATA_RATE_RX_RATE | WDI_DATA_RATE_TX_RATE;
-        rate_list[i].DataRateValue = rates[i];
+        rate_list[i].DataRateValue = brcm_wifi_legacy_rates[i];
     }
-    phy.DataRateList.ElementCount = RTL_NUMBER_OF(rates);
+    phy.DataRateList.ElementCount = RTL_NUMBER_OF(rate_list);
     phy.DataRateList.pElements = rate_list;
     return GenerateWdiGetAdapterCapabilitiesFromIhv(&cap, 0, &a->tlv, length, output);
 }

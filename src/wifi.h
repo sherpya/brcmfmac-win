@@ -19,6 +19,9 @@ NTSTATUS brcm_wifi_scan(struct brcm_wifi *wifi, BOOLEAN passive, const UCHAR *ss
 NTSTATUS brcm_wifi_scan_status(struct brcm_wifi *wifi);
 NTSTATUS brcm_wifi_radio(struct brcm_wifi *wifi, BOOLEAN off);
 NTSTATUS brcm_wifi_channels(struct brcm_wifi *wifi, UCHAR channels[14], ULONG *count);
+ULONG brcm_wifi_frequency_khz(ULONG channel);
+/* 2.4 GHz legacy rates in units of 500 kb/s. */
+extern const UCHAR brcm_wifi_legacy_rates[12];
 struct brcm_tx_signal_probe {
     NTSTATUS get_status, enable_status, readback_status, restore_status;
     LONG get_bcme, enable_bcme;
@@ -38,8 +41,9 @@ struct brcm_assoc_frames {
     UCHAR request[2304], response[2304];
 };
 NTSTATUS brcm_wifi_assoc_frames(struct brcm_wifi *wifi, struct brcm_assoc_frames *frames);
+#define BRCMF_CCMP_KEY_SIZE 16
 NDIS_STATUS brcm_wifi_station_key(struct brcm_wifi *wifi, BOOLEAN add, BOOLEAN pairwise, ULONG id,
-                                  const UCHAR peer[6], const UCHAR *key, const UCHAR *rsc);
+                                  const UCHAR peer[6], const UCHAR *material, ULONG length, const UCHAR *rsc);
 void brcm_wifi_end_scan(struct brcm_wifi *wifi);
 /* Called at PASSIVE_LEVEL with a stable view of the completed scan cache.
  * The callback must not re-enter the station or retain the pointers. */

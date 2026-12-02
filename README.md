@@ -44,11 +44,11 @@ If XP sees a WPA2-Personal network but waits for network availability, check tha
 XP version 0.1.1.1 retries station startup once when the firmware reports a recoverable
 radio-off state. A bulk OUT timeout after firmware startup triggers one endpoint reset per
 outage. A successful subsequent write rearms recovery. NDIS packet and error counters
-remain available while the USB worker is busy. Hardware testing of these changes on XP
-is pending.
+remain available while the USB worker is busy.
 
 | Test | Result |
 | --- | --- |
+| Connection and recovery on XP x86 and x64 with 0.1.1.1 | The tester exercised the physical dongle on both architectures, including idle periods, guest restarts, disabling and enabling the adapter, and hot removal and reinsertion. After reinsertion, XP installed the driver again and prompted for the Wi-Fi passphrase. |
 | Cold start in XP SP3 x86, physical BCM43143 through QEMU EHCI | Windows installed the INF, transferred 397312 firmware bytes in 265 USB writes, received the postboot response and reported Device Manager problem code 0. |
 | Network discovery in XP SP3 x86 | A scan through the XP NDIS interface returned 14 valid BSS records, including 13 with RSN information. The adapter remained disconnected. |
 | Reinstall, surprise removal and warm replug in XP SP3 x86 | Reinstall completed without a reboot. The removed adapter disappeared from Device Manager. On the new virtual USB port XP prompted for the unsigned driver again. The device kept its USB ID, answered with postboot ID `0xa123`, skipped the download and returned eight valid BSS records on a second scan. |

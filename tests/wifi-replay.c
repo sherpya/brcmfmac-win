@@ -202,7 +202,13 @@ static void check_wzc_capabilities(struct brcm_wifi *w, struct brcm_usb *usb)
     } list = {0}, reply;
     NDIS_802_11_SSID ssid = {4, "test"};
     UCHAR wildcard[6] = {255, 255, 255, 255, 255, 255};
+    NDIS_802_11_RATES_EX rates;
 
+    memset(rates, 0xff, sizeof(rates));
+    assert(!brcm_wifi_oid(w, FALSE, OID_802_11_SUPPORTED_RATES, rates, sizeof(rates), &used, &needed));
+    assert(used == 16 && !memcmp(rates, brcm_wifi_legacy_rates, 12) && !get_le32(rates + 12));
+    assert(brcm_wifi_frequency_khz(1) == 2412000 && brcm_wifi_frequency_khz(13) == 2472000);
+    assert(brcm_wifi_frequency_khz(14) == 2484000 && !brcm_wifi_frequency_khz(15));
     assert(brcm_wifi_oid(w, FALSE, OID_802_11_CAPABILITY, cap, 24, &used, &needed) == NDIS_STATUS_BUFFER_TOO_SHORT &&
            needed == sizeof(cap));
     assert(!brcm_wifi_oid(w, FALSE, OID_802_11_CAPABILITY, cap, sizeof(cap), &used, &needed));
@@ -419,11 +425,36 @@ int main(void)
     memset(key->KeyMaterial, 0xab, 16);
     assert(brcm_wifi_oid(w, TRUE, OID_802_11_ADD_KEY, key, key->Length - 1, &used, &needed) ==
            NDIS_STATUS_INVALID_LENGTH);
+    assert(!used && needed == key->Length);
+    key->KeyLength = 15;
+    assert(brcm_wifi_oid(w, TRUE, OID_802_11_ADD_KEY, key, key->Length, &used, &needed) == NDIS_STATUS_INVALID_DATA);
+    key->KeyLength = 16;
     assert(brcm_wifi_oid(w, TRUE, OID_802_11_ADD_KEY, key, key->Length, &used, &needed) == 0);
+    assert(used == key->Length && !needed);
     assert(usb.key.index == 0 && usb.key.algorithm == 4 && usb.key.length == 16);
     assert(usb.key.peer[5] == 42 && usb.key.rx_iv_high == 0x11223344 && usb.key.rx_iv_low == 0x5566);
     assert(usb.key.iv_initialized && !usb.key.flags && usb.key.data[15] == 0xab);
     assert(w->pairwise_key);
+    {
+        struct brcm_wsec_key xp_key = usb.key;
+        const UCHAR rsc[6] = {0x66, 0x55, 0x44, 0x33, 0x22, 0x11};
+        NDIS_802_11_REMOVE_KEY remove = {0};
+        memset(&usb.key, 0xcc, sizeof(usb.key));
+        assert(!brcm_wifi_station_key(w, TRUE, TRUE, 0, key->BSSID, key->KeyMaterial, 16, rsc));
+        assert(!memcmp(&usb.key, &xp_key, sizeof(xp_key)));
+        remove.Length = sizeof(remove);
+        remove.KeyIndex = 0x40000000U;
+        memcpy(remove.BSSID, key->BSSID, sizeof(remove.BSSID));
+        assert(!brcm_wifi_oid(w, TRUE, OID_802_11_REMOVE_KEY, &remove, sizeof(remove), &used, &needed));
+        assert(used == sizeof(remove) && !needed && !w->pairwise_key);
+        assert(!usb.key.length && !usb.key.algorithm && !memcmp(usb.key.peer, key->BSSID, 6));
+        xp_key = usb.key;
+        memset(&usb.key, 0xcc, sizeof(usb.key));
+        assert(!brcm_wifi_station_key(w, FALSE, TRUE, 0, key->BSSID, NULL, 0, NULL));
+        assert(!memcmp(&usb.key, &xp_key, sizeof(xp_key)));
+        assert(!brcm_wifi_station_key(w, TRUE, TRUE, 0, key->BSSID, key->KeyMaterial, 16, NULL));
+        assert(!usb.key.iv_initialized && w->pairwise_key);
+    }
     key->BSSID[5] = 77;
     assert(brcm_wifi_oid(w, TRUE, OID_802_11_ADD_KEY, key, key->Length, &used, &needed) ==
            NDIS_STATUS_ADAPTER_NOT_READY);
@@ -431,6 +462,7 @@ int main(void)
     key->KeyIndex = 0x20000002U;
     assert(brcm_wifi_oid(w, TRUE, OID_802_11_ADD_KEY, key, key->Length, &used, &needed) == 0);
     assert(usb.key.index == 2 && usb.key.flags == 2 && !usb.key.peer[0] && usb.key.algorithm == 4);
+    assert(usb.key.iv_initialized && w->pairwise_key);
     assert(NT_SUCCESS(brcm_wifi_reset(w)) && !w->linked && !w->pairwise_key && !w->scan_count);
     frame = packet;
     assert(!brcm_wifi_rx(w, &frame, &length, &link, &changed) && !changed);
