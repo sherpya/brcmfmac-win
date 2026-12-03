@@ -55,7 +55,7 @@ static BOOL services_ready(void)
         CloseServiceHandle(service);
     }
     if (!ready)
-        fprintf(stderr, "The XP NDISUIO driver must be running (net start Ndisuio).\n");
+        fprintf(stderr, "The NDISUIO driver must be running (net start Ndisuio).\n");
 done:
     CloseServiceHandle(scm);
     return ready;

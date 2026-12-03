@@ -1,5 +1,13 @@
 # GNU make 4.3+, MinGW-w64 GCC/binutils with DDK headers, Python 3 + pefile
 ARCH ?= i386
+TARGET_OS ?= xp
+ifeq ($(TARGET_OS),win2k)
+ifneq ($(ARCH),i386)
+$(error Windows 2000 supports ARCH=i386)
+endif
+else ifneq ($(TARGET_OS),xp)
+$(error TARGET_OS must be xp or win2k)
+endif
 OUT ?= build
 PYTHON ?= python3
 SOURCE_DATE_EPOCH ?= $(or $(shell git log -1 --format=%ct 2>/dev/null),0)
@@ -35,23 +43,37 @@ else
 $(error ARCH must be i386, amd64 or all)
 endif
 
+NDIS_MODEL := NDIS51_MINIPORT
+BUILD := $(OUT)/$(ARCH)
+MODEL_LIST := ,$(TARGET)
+MODEL_SUFFIX := .$(TARGET)
+ifeq ($(TARGET_OS),win2k)
+MINOR := 0
+NTDDI := 0x05000400
+WINVER := 0x0500
+NDIS_MODEL := NDIS50_MINIPORT
+MODEL_LIST :=
+MODEL_SUFFIX :=
+BUILD := $(OUT)/win2k/i386
+endif
+
 CROSS ?= $(TRIPLE)-
 KCC := $(CROSS)gcc
 # Locate the DDK alongside the import libraries from this compiler.
 DDK ?= $(realpath $(dir $(shell $(KCC) -print-file-name=libndis.a))/../include/ddk)
-OBJ := $(OUT)/$(ARCH)/obj
-PKG := $(OUT)/$(ARCH)/package
-SYMBOLS := $(OUT)/$(ARCH)/brcmfmac.debug.sys
-MAP := $(OUT)/$(ARCH)/brcmfmac.map
+OBJ := $(BUILD)/obj
+PKG := $(BUILD)/package
+SYMBOLS := $(BUILD)/brcmfmac.debug.sys
+MAP := $(BUILD)/brcmfmac.map
 FIRMWARE := packaging/firmware
 FW_FILES := brcmfmac43143.bin LICENCE.broadcom_bcm43xx BCM43143-NOTICE.txt
 PKG_FILES := $(addprefix $(PKG)/,brcmfmac.inf brcmfmac.sys brcmfmac-win-LICENSE.txt $(FW_FILES))
-ZIP := $(OUT)/$(ARCH)/brcmfmac-win-xp-$(ARCH).zip
+ZIP := $(BUILD)/brcmfmac-win-$(TARGET_OS)-$(ARCH).zip
 SOURCES := miniport usb wifi
 OBJECTS := $(addprefix $(OBJ)/,$(addsuffix .o,$(SOURCES)))
 DDK_HDR := $(OBJ)/ddk/ndis.h
 
-KCPPFLAGS := -DNDIS_MINIPORT_DRIVER -DNDIS51_MINIPORT -DNDIS_WDM=1 \
+KCPPFLAGS := -DNDIS_MINIPORT_DRIVER -D$(NDIS_MODEL) -DNDIS_WDM=1 \
 	-D_WIN32_WINNT=$(WINVER) -DNTDDI_VERSION=$(NTDDI) -DNTDDI_WINVISTA=NTDDI_VISTA \
 	-isystem $(OBJ)/ddk -isystem $(DDK)
 KCFLAGS := -std=gnu11 -O2 -g -Wall -Wextra -Werror=implicit-function-declaration \
@@ -69,6 +91,12 @@ $(NDIS_COMPAT): tools/ndis-i386.def Makefile | $(OBJ)
 	cd "$(OBJ)" && $(CROSS)dlltool --deterministic-libraries -d "$(abspath $<)" -l "$(@F)"
 endif
 
+ifeq ($(TARGET_OS),win2k)
+PKG_FILES += $(PKG)/win2k-scan.exe
+$(PKG)/win2k-scan.exe: $(BUILD)/xp-scan.exe | $(PKG)
+	cp "$<" "$@"
+endif
+
 .PHONY: package archive FORCE
 archive: $(ZIP)
 $(ZIP): $(PKG_FILES) tools/archive-package.py Makefile $(OBJ)/epoch | package
@@ -76,7 +104,7 @@ $(ZIP): $(PKG_FILES) tools/archive-package.py Makefile $(OBJ)/epoch | package
 
 package: $(PKG_FILES) $(MAP)
 	cd "$(PKG)" && sha256sum --check "$(abspath $(FIRMWARE)/SHA256SUMS)"
-	$(PYTHON) tools/check-driver.py "$(PKG)/brcmfmac.sys" "$(ARCH)"
+	$(PYTHON) tools/check-driver.py "$(PKG)/brcmfmac.sys" "$(ARCH)" "$(TARGET_OS)"
 
 $(OBJ) $(PKG) $(OBJ)/ddk:
 	mkdir -p "$@"
@@ -103,7 +131,7 @@ $(PKG)/brcmfmac.sys: $(SYMBOLS) | $(PKG)
 	$(CROSS)objcopy --strip-all "$<" "$@"
 
 $(PKG)/brcmfmac.inf: packaging/brcmfmac.inf.in Makefile | $(PKG)
-	sed -e 's/@TARGET@/$(TARGET)/g' -e 's/$$/\r/' "$<" > "$@"
+	sed -e 's/@MODEL_LIST@/$(MODEL_LIST)/g; s/@MODEL_SUFFIX@/$(MODEL_SUFFIX)/g' -e 's/$$/\r/' "$<" > "$@"
 
 $(PKG)/brcmfmac-win-LICENSE.txt: LICENSE | $(PKG)
 	cp "$<" "$@"
@@ -112,9 +140,9 @@ $(addprefix $(PKG)/,$(FW_FILES)): $(PKG)/%: $(FIRMWARE)/% | $(PKG)
 	cp "$<" "$@"
 
 .PHONY: xp-scan
-xp-scan: $(OUT)/$(ARCH)/xp-scan.exe
+xp-scan: $(BUILD)/xp-scan.exe
 
-$(OUT)/$(ARCH)/xp-scan.exe: tests/xp-scan.c Makefile $(OBJ)/epoch
+$(BUILD)/xp-scan.exe: tests/xp-scan.c Makefile $(OBJ)/epoch
 	$(KCC) -std=gnu11 -Wall -Wextra -Os -s -D_WIN32_WINNT=$(WINVER) -DWINVER=$(WINVER) \
 		-Wl,--subsystem,console:5.$(MINOR),--major-os-version,5,--minor-os-version,$(MINOR),--insert-timestamp \
 		"$<" -lsetupapi -ladvapi32 -o "$@"

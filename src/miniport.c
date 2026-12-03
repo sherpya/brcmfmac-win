@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: ISC
- * Windows XP NDIS 5.1 upper edge for USB FullMAC adapters.
+ * Windows 2000/XP NDIS 5.x upper edge for USB FullMAC adapters.
  */
 #include "wifi.h"
 #include "usb.h"
@@ -36,6 +36,9 @@ struct adapter {
     LIST_ENTRY queue, reset_marker;
     struct oid_request oid; /* NDIS serializes OID requests until completion. */
     BOOLEAN resetting, removed;
+#ifdef NDIS50_MINIPORT
+    BOOLEAN shutdown_registered;
+#endif
     volatile LONG stopping, connected, rx_failed;
     ULONG filter, lookahead, multicast_count;
     UCHAR multicast[MCAST_MAX * 6], mac[6];
@@ -118,7 +121,7 @@ static NDIS_STATUS supported_oids(struct oid_request *r)
 static NDIS_STATUS query_oid(struct adapter *a, struct oid_request *r)
 {
     static const char description[] = "Broadcom BCM43143 USB FullMAC";
-    USHORT version = 0x0501;
+    USHORT version = (NDIS_MINIPORT_MAJOR_VERSION << 8) | NDIS_MINIPORT_MINOR_VERSION;
     ULONG value = 0;
     switch (r->oid) {
     case OID_GEN_SUPPORTED_LIST:
@@ -172,7 +175,7 @@ static NDIS_STATUS query_oid(struct adapter *a, struct oid_request *r)
         value = TX_BATCH;
         break;
     case OID_GEN_VENDOR_DRIVER_VERSION:
-        value = 0x00010101;
+        value = 0x00010200;
         break;
     case OID_802_3_CURRENT_ADDRESS:
     case OID_802_3_PERMANENT_ADDRESS:
@@ -350,6 +353,8 @@ static BOOLEAN accepts_frame(struct adapter *a, const UCHAR *dst)
     return FALSE;
 }
 
+static void stop(struct adapter *a);
+
 static VOID NTAPI receive_thread(PVOID context)
 {
     struct adapter *a = context;
@@ -367,7 +372,14 @@ static VOID NTAPI receive_thread(PVOID context)
             KeAcquireSpinLock(&a->lock, &irql);
             ++a->rx_errors;
             KeReleaseSpinLock(&a->lock, irql);
-            if (++errors >= 3 || status == STATUS_DEVICE_NOT_CONNECTED) {
+            if (++errors >= 3 || status == STATUS_DEVICE_NOT_CONNECTED || status == STATUS_NO_SUCH_DEVICE) {
+#ifdef NDIS50_MINIPORT
+                /* NDIS 5.0 has no surprise-removal callback. Halt joins this worker. */
+                if (status == STATUS_DEVICE_NOT_CONNECTED || status == STATUS_NO_SUCH_DEVICE) {
+                    a->removed = TRUE;
+                    stop(a);
+                }
+#endif
                 InterlockedExchange(&a->rx_failed, TRUE);
                 link_status(a, FALSE);
                 break;
@@ -418,6 +430,7 @@ static VOID NTAPI send_packets(NDIS_HANDLE context, PPNDIS_PACKET packets, UINT 
         NdisMSendComplete(a->handle, packets[i], NDIS_STATUS_REQUEST_ABORTED);
 }
 
+#ifdef NDIS51_MINIPORT
 static VOID NTAPI cancel_send(NDIS_HANDLE context, PVOID id)
 {
     struct adapter *a = context;
@@ -444,6 +457,8 @@ static VOID NTAPI cancel_send(NDIS_HANDLE context, PVOID id)
                           NDIS_STATUS_REQUEST_ABORTED);
     }
 }
+
+#endif
 
 static NDIS_STATUS queue_oid(struct adapter *a, BOOLEAN set, NDIS_OID oid, PVOID data, ULONG length, PULONG used,
                              PULONG needed)
@@ -558,6 +573,7 @@ static void stop(struct adapter *a)
         brcm_usb_stop(a->usb);
 }
 
+#ifdef NDIS51_MINIPORT
 static VOID NTAPI pnp(NDIS_HANDLE context, NDIS_DEVICE_PNP_EVENT event, PVOID info, ULONG length)
 {
     struct adapter *a = context;
@@ -568,6 +584,8 @@ static VOID NTAPI pnp(NDIS_HANDLE context, NDIS_DEVICE_PNP_EVENT event, PVOID in
         stop(a);
     }
 }
+
+#endif
 
 static VOID NTAPI shutdown(PVOID context)
 {
@@ -587,6 +605,10 @@ static void join(HANDLE thread)
 static VOID NTAPI halt(NDIS_HANDLE context)
 {
     struct adapter *a = context;
+#ifdef NDIS50_MINIPORT
+    if (a->shutdown_registered)
+        NdisMDeregisterAdapterShutdownHandler(a->handle);
+#endif
     stop(a);
     join(a->commands);
     join(a->receiver);
@@ -674,6 +696,10 @@ static NDIS_STATUS NTAPI initialize(PNDIS_STATUS open_error, PUINT selected, PND
     status = PsCreateSystemThread(&a->receiver, SYNCHRONIZE, &attr, NULL, NULL, receive_thread, a);
     if (!NT_SUCCESS(status))
         goto fail;
+#ifdef NDIS50_MINIPORT
+    NdisMRegisterAdapterShutdownHandler(handle, a, shutdown);
+    a->shutdown_registered = TRUE;
+#endif
     NdisMIndicateStatus(handle, NDIS_STATUS_MEDIA_DISCONNECT, NULL, 0);
     NdisMIndicateStatusComplete(handle);
     return NDIS_STATUS_SUCCESS;
@@ -694,17 +720,19 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registry)
         return STATUS_INSUFFICIENT_RESOURCES;
     RtlZeroMemory(&c, sizeof(c));
     c.MajorNdisVersion = 5;
-    c.MinorNdisVersion = 1;
+    c.MinorNdisVersion = NDIS_MINIPORT_MINOR_VERSION;
     c.InitializeHandler = initialize;
     c.HaltHandler = halt;
-    c.AdapterShutdownHandler = shutdown;
     c.CheckForHangHandler = check_hang;
     c.ResetHandler = reset;
-    c.PnPEventNotifyHandler = pnp;
     c.QueryInformationHandler = query;
     c.SetInformationHandler = set;
     c.SendPacketsHandler = send_packets;
+#ifdef NDIS51_MINIPORT
+    c.AdapterShutdownHandler = shutdown;
+    c.PnPEventNotifyHandler = pnp;
     c.CancelSendPacketsHandler = cancel_send;
+#endif
     status = NdisMRegisterMiniport(wrapper, &c, sizeof(c));
     if (status != NDIS_STATUS_SUCCESS)
         NdisTerminateWrapper(wrapper, NULL);

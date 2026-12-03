@@ -7,14 +7,14 @@ Device: Broadcom BCM43143 USB FullMAC, `USB\VID_0A5C&PID_BD1E`, 2.4 GHz infrastr
 firmware protocol, but need their own installation and kernel compatibility work. For Windows 10, start from
 Microsoft's WDI miniport. For Windows 11, start from the KMDF WiFiCx sample. On the modern systems the first
 hardware question is whether the information and frames available over Broadcom USB meet the Windows WLAN contract.
-Only the XP rows below have been tested with this dongle. [Project validation](README.md#validation) ·
+The dongle has passed WPA2-Personal and LAN traffic tests on Windows 2000 SP4 x86 and XP. [Windows 2000 results](README.md#windows-2000-professional-sp4-x86) · [XP validation](README.md#validation) ·
 [Microsoft NDIS versions][ndis] · [WDI design guide][wdi] · [WiFiCx overview][wificx]
 
 | Target | Driver and connection manager | First useful result |
 | --- | --- | --- |
 | Windows 98 original, x86 | NDIS 4.1. Odyssey documents this OS. A separate driver feasibility study is needed. | Establish which miniport and USB APIs the original release provides. |
 | Windows 98 SE and Me, x86 | NDIS 5.0 with a Win9x WDM/USB miniport and an external Wi-Fi client. | Cold-boot the dongle, then return a real scan to Odyssey. Test each OS separately. |
-| Windows 2000 SP4, x86 | NDIS 5.0 with a WPA2-capable client such as historical wpa_supplicant or Odyssey. | Discover a known BSSID, connect with WPA2-Personal/AES, obtain a lease and ping the gateway. |
+| Windows 2000 SP4, x86 | NDIS 5.0 miniport and the separate wzc2k connection manager. | wzc2k 0.1.0.3 authenticated using WPA2-PSK/CCMP and obtained a DHCP lease. A LAN speed test over the dongle measured 5.24 Mbit/s down and 2.36 Mbit/s up. |
 | Windows XP SP3 x86 and XP x64 SP2 | Existing NDIS 5.1 miniport with Wireless Zero Configuration. | Reference systems for association, key installation and real traffic. |
 | Windows 10 x64 | WDI lower-edge miniport with the Windows WLAN service. | Have Windows discover the physical adapter and display real scan results. |
 | Windows 11 x64 | KMDF + WiFiCx for Wi-Fi control, NetAdapterCx for packet queues. | Replace the sample's simulated scan and carry real traffic over USB. |
@@ -56,7 +56,18 @@ interoperability references. [Project license](LICENSE) · [Firmware notice](pac
 
 ## Windows 2000 SP4
 
-1. **Build a separate x86 NDIS 5.0 target.** The current build selects the XP DDK definitions, PE subsystem 5.1
+The x86 target and disconnected scan probe are available via
+`make TARGET_OS=win2k archive`. The miniport registers NDIS 5.0 and each imported
+symbol is checked against the SP4 export baseline. The independent wzc2k package
+uses a user-mode LiberNT RSNA supplicant and a native NDIS 5.0 protocol to carry
+EAPOL frames and key OIDs. [Build and VM smoke test](README.md#windows-2000-professional-sp4-x86)
+
+**Keep `WZCSVC` stopped while wzc2k manages the adapter.** Windows 2000 SP4's
+Wireless Configuration service supplies the Microsoft 802.1X client for both wired
+and wireless networks. The wzc2k installer disables the service machine-wide and
+restores its original startup type and running state on uninstall. [Microsoft KB 313664][win2k-8021x]
+
+1. **Validate the x86 NDIS 5.0 target.** The XP build selects the XP DDK definitions, PE subsystem 5.1
    and `NTx86.5.1` models section. Register the target-sized miniport characteristics and review the XP
    cancel-send, PnP notification and shutdown callbacks. Preserve pending-send completion and unplug cleanup
    through the mechanisms available on 2000. Add an undecorated Models section for pre-XP SetupAPI. Use the
@@ -207,8 +218,33 @@ Physical removal during LAN traffic disconnected the warm interface. The cold
 USB instance started on the same driver (PnP event 410,
 problem code 0). Windows enumerated the station under a different WLAN interface GUID,
 which had no profile for the test AP. A subsequent scan listed 24 networks, including
-the test SSID. Check the USB instance and WLAN interface before and after a replug
-to detect a change of identity. This VM does not expose a sleep state. On Windows 11 build
+the test SSID. The Windows 2000 SP4 guest also assigned a different interface GUID
+when the dongle was passed through again after reboot. wzc2k 0.1.0.3 consequently
+found no profile under the new GUID. Version 0.1.0.4 keys its profile by the BCM43143
+firmware MAC. On the Linux test host, NetworkManager logged both MAC addresses
+seen by wzc2k as addresses it had assigned during scans. The miniport reads
+`cur_etheraddr` at startup, so a warm handoff can carry the host's scan address
+into the guest. Power-cycling the dongle restored its globally administered address.
+With that address stable and the profile saved, the Windows 2000 tester reported
+automatic reconnection after reboot and USB reattachment with wzc2k 0.1.0.4.
+XP's Wireless Zero Configuration and modern WLAN AutoConfig manage
+their own profiles. On Windows 10/11, compare the USB instance ID, interface GUID
+and MAC before and after a replug. The matching device installation entry in
+`%SystemRoot%\inf\setupapi.dev.log` records which driver package Windows selected.
+[WLAN profiles by interface](https://learn.microsoft.com/en-us/windows/win32/api/wlanapi/nf-wlanapi-wlangetprofilelist) ·
+[Device installation log](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/setupapi-logging--windows-vista-and-later-)
+
+A stable per-device USB serial lets Windows recognize the device after a port
+change. For fixed installations, FTDI documents how to use a port-based identity.
+`IgnoreHWSerNum` makes matching devices on the same port share an instance.
+The Broadcom vendor package still needs a comparison on this device. A firmware download can also change the descriptors at
+re-enumeration, as in Infineon's two-stage FX3 boot process.
+[Windows USB identity](https://devblogs.microsoft.com/oldnewthing/20041110-00/?p=37343) ·
+[FTDI AN_107, §7.1](https://ftdichip.com/wp-content/uploads/2020/08/AN_107_AdvancedDriverOptions_AN_000073.pdf#page=25) ·
+[Windows USB settings](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/usb-device-specific-registry-settings) ·
+[Infineon AN76405, §4.2.3](https://www.infineon.com/assets/row/public/documents/30/42/infineon-an76405--ez-usb-fx3fx3s-boot-options-applicationnotes-en.pdf#page=10)
+
+The Windows 10 VM does not expose a sleep state. On Windows 11 build
 26300.10075 the WDI driver subsequently passed the radio switch, WPA2-Personal and DHCP tests.
 The tester subsequently completed three consecutive LAN download and upload tests after
 updating to 0.2.3.7. The per-run rates and USB trace coverage are recorded in the

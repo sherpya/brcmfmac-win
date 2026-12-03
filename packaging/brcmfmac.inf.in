@@ -1,15 +1,15 @@
-; brcmfmac-win, BCM43143 USB miniport for Windows XP
+; brcmfmac-win, BCM43143 USB miniport
 [Version]
 Signature="$Windows NT$"
 Class=Net
 ClassGuid={4D36E972-E325-11CE-BFC1-08002BE10318}
 Provider=%Provider%
-DriverVer=12/02/2026,0.1.1.1
+DriverVer=12/03/2026,0.1.2.0
 
 [Manufacturer]
-%Manufacturer%=Devices,@TARGET@
+%Manufacturer%=Devices@MODEL_LIST@
 
-[Devices.@TARGET@]
+[Devices@MODEL_SUFFIX@]
 %BCM43143%=Adapter,USB\VID_0A5C&PID_BD1E
 
 [Adapter.NT]

@@ -26,6 +26,38 @@ To choose an output directory and repeat a build with a fixed PE timestamp:
 make -j4 ARCH=all OUT=out SOURCE_DATE_EPOCH=1700000000
 ```
 
+## Windows 2000 Professional SP4 x86
+
+Build the NDIS 5.0 package with `make -j4 TARGET_OS=win2k ARCH=i386 archive`.
+Extract `build/win2k/i386/brcmfmac-win-win2k-i386.zip` and select the INF in
+Device Manager with the BCM43143 passed through to the guest. The directory
+contains the firmware, driver and a disconnected scan probe. The unstripped SYS
+and link map remain alongside the package. Imports are checked against the
+symbols verified in the Windows 2000 SP4 x86 kernel, HAL, NDIS and USB libraries.
+
+**Keep the Windows Wireless Configuration service (`WZCSVC`) stopped while using `wzc2k`.**
+The wzc2k installer stops and disables it system-wide. This also disables native wired 802.1X
+authentication. Uninstalling wzc2k restores the previous startup type and running state.
+
+For a standalone scan test, use an administrator command prompt, stop `WZCSVC` if it is
+running, start Ndisuio, and run `win2k-scan.exe` from the extracted folder.
+If you stopped `WZCSVC` manually for this test, return it to its previous state afterward.
+Record its BSSID and RSN counts, unplug and reinsert the dongle, and repeat.
+On a Windows 2000 SP4 x86 guest, the probe returned seven valid protected BSSIDs
+with RSN information and the BCM43143 stayed disconnected. On the same guest,
+`wzc2k list` (0.1.0.2) reported the adapter as idle and `wzc2k scan` returned
+nine BSSIDs advertising WPA2-PSK/CCMP. With the wzc2k 0.1.0.3 service, the guest
+authenticated, obtained a DHCP lease and completed the project's LAN speed test
+with its virtual Ethernet disconnected. One run measured 5.24 Mbit/s download
+and 2.36 Mbit/s upload. After a later reattachment, wzc2k 0.1.0.4 found the
+adapter but reported `Saved profile: no` and stayed idle. The Linux host's
+NetworkManager journal identified both profile MAC addresses as scan addresses it
+had assigned to the dongle. After a physical unplug, Linux read a globally
+administered permanent address from the freshly started adapter.
+With scan MAC randomization disabled for the dongle and the profile saved under
+that address, the tester reported automatic WPA2 reconnection after a guest reboot
+and after detaching and reattaching the USB device in VirtualBox.
+
 ## Install on XP
 
 1. Plug the dongle into the XP machine. For a VM, enable an EHCI or xHCI controller with a working guest driver and pass through the Broadcom adapter.

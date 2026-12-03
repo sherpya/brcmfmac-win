@@ -173,7 +173,7 @@ static NTSTATUS iovar_buffer(struct brcm_wifi *w, BOOLEAN set, const char *name,
         DbgPrint("brcmfmac: %s iovar %s failed (0x%08lx)\n", set ? "set" : "get", name, status);
         return status;
     }
-    if (!set)
+    if (!set && size)
         RtlCopyMemory(data, w->ctl.payload, size);
     return status;
 }
@@ -765,7 +765,36 @@ static NDIS_STATUS association_info(struct brcm_wifi *w, UCHAR *out, ULONG len, 
         return NDIS_STATUS_FAILURE;
     if (sizes[0] > 2048 || sizes[1] > 2048)
         return NDIS_STATUS_INVALID_DATA;
-    total = sizeof(info) + sizes[0] + sizes[1];
+    BOOLEAN has_fixed = w->reply_size >= 28;
+    ULONG fixed_lengths[2] = {4, 6};
+    if (has_fixed && (get_le32(w->ctl.payload + 8) & 1))
+        fixed_lengths[0] = 10;
+    /* wl_assoc_info_t can include the fixed fields in these lengths.
+     * The two *_ies replies contain only the tagged elements. */
+    ULONG copied = 0;
+    for (UINT i = 0; i < 2; ++i) {
+        ULONG declared = sizes[i];
+        if (!declared)
+            continue;
+        if (!NT_SUCCESS(iovar_buffer(w, FALSE, i ? "assoc_resp_ies" : "assoc_req_ies", NULL, 0, declared)))
+            return NDIS_STATUS_FAILURE;
+        ULONG actual = declared;
+        if (has_fixed && w->reply_size != declared) {
+            if (declared < fixed_lengths[i])
+                return NDIS_STATUS_INVALID_DATA;
+            actual -= fixed_lengths[i];
+        }
+        if (actual > w->reply_size)
+            return NDIS_STATUS_INVALID_DATA;
+        BOOLEAN wmm = FALSE;
+        if (!valid_assoc_ies(w->ctl.payload, actual, &wmm))
+            return NDIS_STATUS_INVALID_DATA;
+        sizes[i] = actual;
+        if (len >= sizeof(info) + copied + actual)
+            RtlCopyMemory(out + sizeof(info) + copied, w->ctl.payload, actual);
+        copied += actual;
+    }
+    total = sizeof(info) + copied;
     if (len < total) {
         *needed = total;
         return NDIS_STATUS_BUFFER_TOO_SHORT;
@@ -775,10 +804,6 @@ static NDIS_STATUS association_info(struct brcm_wifi *w, UCHAR *out, ULONG len, 
     info.OffsetRequestIEs = sizeof(info);
     info.ResponseIELength = sizes[1];
     info.OffsetResponseIEs = sizeof(info) + sizes[0];
-    if (sizes[0] && !NT_SUCCESS(iovar(w, FALSE, "assoc_req_ies", out + info.OffsetRequestIEs, sizes[0])))
-        return NDIS_STATUS_FAILURE;
-    if (sizes[1] && !NT_SUCCESS(iovar(w, FALSE, "assoc_resp_ies", out + info.OffsetResponseIEs, sizes[1])))
-        return NDIS_STATUS_FAILURE;
     RtlCopyMemory(out, &info, sizeof(info));
     *used = total;
     return NDIS_STATUS_SUCCESS;

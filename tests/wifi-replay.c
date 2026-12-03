@@ -409,6 +409,9 @@ int main(void)
         struct brcm_assoc_frames assoc = {0};
         assert(brcm_wifi_assoc_frames(w, &assoc) == STATUS_NOT_SUPPORTED);
         usb.fixed_assoc_fields = TRUE;
+        assert(brcm_wifi_oid(w, FALSE, OID_802_11_ASSOCIATION_INFORMATION, out, needed, &used, &n) == 0);
+        assert(((NDIS_802_11_ASSOCIATION_INFORMATION *)out)->RequestIELength == 4);
+        assert(((NDIS_802_11_ASSOCIATION_INFORMATION *)out)->ResponseIELength == 3);
         assert(brcm_wifi_assoc_frames(w, &assoc) == STATUS_SUCCESS);
         assert(assoc.req_bytes == 8 && assoc.resp_bytes == 9 && assoc.response_aid == 7);
         assert(assoc.request[2] == 10 && assoc.request[7] == 0x84 && assoc.response[8] == 0x82);
