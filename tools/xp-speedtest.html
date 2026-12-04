@@ -29,6 +29,13 @@ function show(id, text)
 {
     element(id).innerText = text;
 }
+function formatRate(bytes, milliseconds)
+{
+    // JScript in IE 5.0 and 5.01 has no Number.toFixed().
+    var hundredths = Math.round(bytes * 8 / (milliseconds * 10));
+    var fraction = hundredths % 100;
+    return Math.floor(hundredths / 100) + "." + (fraction < 10 ? "0" : "") + fraction + " Mbit/s";
+}
 function startTest()
 {
     var started = new Date().getTime(), serial = 0, payload = "x";
@@ -88,7 +95,7 @@ function startTest()
                     var duration = Math.max(1, end - begin);
                     total += size;
                     elapsed += duration;
-                    show(direction, (total * 8 / (elapsed * 1000)).toFixed(2) + " Mbit/s");
+                    show(direction, formatRate(total, elapsed));
                     if (elapsed < 6000) {
                         if (duration < 500) {
                             size = Math.min(4194304, size * 2);

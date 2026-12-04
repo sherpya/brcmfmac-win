@@ -96,6 +96,9 @@ For a hardware regression test, `make ARCH=all xp-scan` produces `xp-scan.exe` u
 
 To measure single-stream LAN throughput, run `python3 tools/xp-speedtest.py --bind <host-LAN-IP>` on Linux. Open the printed HTTP address in the XP browser and select **Start test**. Route traffic through the USB adapter. The page measures download and upload separately in Mbit/s. A wired Linux endpoint avoids sharing Wi-Fi airtime with XP. The XP tray displays the transmit link rate reported by the firmware.
 
+The same page completed both transfers in Internet Explorer 5 on a Windows 2000 Mini 311.
+Restart the Python server after editing the HTML. It loads the page at startup.
+
 On the QEMU test host the dongle initially had no active USB configuration. QEMU acknowledged the guest's first SetConfiguration request, then the first firmware bulk write failed. Selecting USB configuration 1 on the host before passthrough allowed the guest download to complete. This detail applies to reproducing the QEMU test on an unconfigured Linux device.
 
 ## Sources and license

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: ISC
-"""Serve a single-stream HTTP throughput test for Internet Explorer 8."""
+"""Serve a single-stream HTTP throughput test for legacy browsers on the LAN."""
 
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -70,5 +70,5 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
     with ThreadingHTTPServer((args.bind, args.port), SpeedTest) as server:
-        print(f"Open http://{args.bind}:{server.server_port}/ in the XP browser.", flush=True)
+        print(f"Open http://{args.bind}:{server.server_port}/ in the test browser.", flush=True)
         server.serve_forever()
