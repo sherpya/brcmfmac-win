@@ -306,6 +306,8 @@ static VOID NTAPI command_thread(PVOID context)
             if (!abort)
                 status = set ? set_oid(a, &a->oid) : query_oid(a, &a->oid);
             if (set) {
+                if (a->oid.oid == OID_802_11_DISASSOCIATE && status == NDIS_STATUS_SUCCESS)
+                    link_status(a, FALSE);
                 NdisMSetInformationComplete(a->handle, status);
             } else {
                 NdisMQueryInformationComplete(a->handle, status);

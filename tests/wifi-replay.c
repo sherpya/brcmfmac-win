@@ -76,7 +76,7 @@ struct brcm_usb {
     BOOLEAN stale_once, deny_next, fixed_assoc_fields;
     ULONG radio_mask, up_count, radio_queries, radio_writes;
     ULONG mpc, mpc_reads, mpc_writes;
-    BOOLEAN reject_up;
+    BOOLEAN reject_up, reject_disassoc, reject_radio;
 };
 
 NTSTATUS brcm_usb_control(struct brcm_usb *usb, BOOLEAN read, PVOID buffer, ULONG length, PULONG actual)
@@ -128,6 +128,9 @@ NTSTATUS brcm_usb_control(struct brcm_usb *usb, BOOLEAN read, PVOID buffer, ULON
                 msg->flags |= 1;
                 msg->status = usb->radio_mask ? (ULONG)BRCMF_BCME_RADIOOFF : (ULONG)-1;
             }
+        } else if (msg->cmd == BRCMF_C_DISASSOC && usb->reject_disassoc) {
+            msg->flags |= 1;
+            msg->status = (ULONG)-1;
         } else if (msg->cmd == BRCMF_C_GET_RADIO) {
             ++usb->radio_queries;
             memcpy(msg->payload, &usb->radio_mask, sizeof(usb->radio_mask));
@@ -136,7 +139,12 @@ NTSTATUS brcm_usb_control(struct brcm_usb *usb, BOOLEAN read, PVOID buffer, ULON
             ULONG mask = value >> 16;
             ++usb->radio_writes;
             assert(mask == BRCMF_RADIO_SW_DISABLE);
-            usb->radio_mask = (usb->radio_mask & ~mask) | (value & mask);
+            if (usb->reject_radio) {
+                msg->flags |= 1;
+                msg->status = (ULONG)-1;
+            } else {
+                usb->radio_mask = (usb->radio_mask & ~mask) | (value & mask);
+            }
         } else if (msg->cmd == BRCMF_C_GET_VAR && !strcmp((char *)usb->sent.payload, "mpc")) {
             ++usb->mpc_reads;
             memcpy(msg->payload, &usb->mpc, sizeof(usb->mpc));
@@ -381,6 +389,22 @@ int main(void)
         assert(brcm_wifi_scan_status(w) == STATUS_SUCCESS);
     }
 
+    /* Lose an association while escan is outstanding. Forget must power down
+     * even if DISASSOC fails, and the next scan must send a fresh request. */
+    assert(NT_SUCCESS(brcm_wifi_scan(w, FALSE, NULL, 0)));
+    USHORT interrupted = usb.scan_id;
+    w->linked = w->pairwise_key = TRUE;
+    usb.reject_disassoc = usb.reject_radio = TRUE;
+    assert(brcm_wifi_oid(w, TRUE, OID_802_11_DISASSOCIATE, NULL, 0, &used, &needed) != NDIS_STATUS_SUCCESS);
+    assert(w->linked && !w->radio_off);
+    usb.reject_radio = FALSE;
+    assert(brcm_wifi_oid(w, TRUE, OID_802_11_DISASSOCIATE, NULL, 0, &used, &needed) == NDIS_STATUS_SUCCESS);
+    assert(!w->linked && !w->pairwise_key && !w->scan_count && w->radio_off && usb.radio_mask);
+    assert(brcm_wifi_scan_status(w) == STATUS_CANCELLED);
+    assert(brcm_wifi_oid(w, TRUE, OID_802_11_BSSID_LIST_SCAN, NULL, 0, &used, &needed) == NDIS_STATUS_SUCCESS);
+    assert(!usb.radio_mask && usb.scan_id != interrupted && brcm_wifi_scan_status(w) == STATUS_PENDING);
+    brcm_wifi_end_scan(w);
+    usb.reject_disassoc = FALSE;
     check_wzc_capabilities(w, &usb);
     value = Ndis802_11AuthModeWPA2PSK;
     assert(brcm_wifi_oid(w, TRUE, OID_802_11_AUTHENTICATION_MODE, &value, 4, &used, &needed) == 0);

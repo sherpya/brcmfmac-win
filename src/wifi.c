@@ -459,8 +459,17 @@ NTSTATUS brcm_wifi_radio(struct brcm_wifi *w, BOOLEAN off)
     if (w->radio_off == off)
         return STATUS_SUCCESS;
     status = set_u32(w, BRCMF_C_SET_RADIO, (BRCMF_RADIO_SW_DISABLE << 16) | off);
-    if (NT_SUCCESS(status))
+    if (NT_SUCCESS(status)) {
         w->radio_off = off;
+        if (off) {
+            /* The firmware may never complete an escan interrupted by radio-off. */
+            lock_state(w);
+            w->scan_until = 0;
+            w->scan_status = STATUS_CANCELLED;
+            w->scan_bytes = w->scan_count = 0;
+            KeReleaseMutex(&w->state_lock, FALSE);
+        }
+    }
     return status;
 }
 
@@ -1081,15 +1090,20 @@ NTSTATUS brcm_wifi_associate(struct brcm_wifi *w, const UCHAR *ssid, ULONG lengt
     return join(w, &target, pmkid);
 }
 
-NTSTATUS brcm_wifi_leave(struct brcm_wifi *w)
+static void clear_association(struct brcm_wifi *w)
 {
-    NTSTATUS status = disassociate(w);
     lock_state(w);
     ++w->association_generation;
     InterlockedExchange(&w->linked, 0);
     InterlockedExchange(&w->pairwise_key, 0);
     RtlZeroMemory(w->associated_bssid, 6);
     KeReleaseMutex(&w->state_lock, FALSE);
+}
+
+NTSTATUS brcm_wifi_leave(struct brcm_wifi *w)
+{
+    NTSTATUS status = disassociate(w);
+    clear_association(w);
     return status;
 }
 
@@ -1169,10 +1183,12 @@ static NDIS_STATUS set_oid(struct brcm_wifi *w, NDIS_OID oid, const UCHAR *data,
         status = brcm_wifi_scan(w, FALSE, NULL, 0);
         break;
     case OID_802_11_DISASSOCIATE:
+        /* Even if the AP has already gone away, the OID still requests radio-off. */
         if (w->linked || w->joining)
-            status = disassociate(w);
+            (void)disassociate(w);
+        status = brcm_wifi_radio(w, TRUE);
         if (NT_SUCCESS(status))
-            status = brcm_wifi_radio(w, TRUE);
+            clear_association(w);
         break;
     case OID_802_11_ADD_KEY:
     case OID_802_11_REMOVE_KEY:
