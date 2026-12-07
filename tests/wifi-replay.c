@@ -296,6 +296,67 @@ static void check_station_up(ULONG mask, BOOLEAN reject_up, NTSTATUS expected, U
     brcm_wifi_close(w);
 }
 
+/* Run the production WDI scan loop over the same firmware model. The adapter
+ * and command stand in for WDK objects; no WDI TLVs are generated here. */
+#define BRCM_WDI_ADAPTER_H
+struct adapter {
+    struct brcm_wifi *wifi;
+};
+struct command {
+    struct adapter *adapter;
+    volatile LONG cancelled;
+};
+enum scan_case { SCAN_COMPLETE, SCAN_QUIET, SCAN_CANCEL, SCAN_INPUT_ERROR, SCAN_LATE_COMPLETE };
+static enum scan_case scenario;
+static unsigned polls;
+static struct command *test_command;
+static void brcm_trace_scan(struct command *c, const char *stage, NTSTATUS status)
+{
+    (void)c;
+    (void)stage;
+    (void)status;
+}
+static NTSTATUS brcm_poll(struct adapter *a, ULONG timeout, ULONG tag, int *outcome)
+{
+    (void)outcome;
+    assert(timeout == 250 && !tag && ++polls <= 60);
+    test_time += timeout * 10000ULL;
+    switch (scenario) {
+    case SCAN_LATE_COMPLETE:
+        test_time += ESCAN_TIMEOUT_100NS;
+        /* fall through */
+    case SCAN_COMPLETE:
+        escan_event(a->wifi, 0, NULL, 0);
+        return STATUS_SUCCESS;
+    case SCAN_CANCEL:
+        test_command->cancelled = TRUE;
+        return STATUS_IO_TIMEOUT;
+    case SCAN_INPUT_ERROR:
+        return STATUS_DEVICE_NOT_CONNECTED;
+    default:
+        return STATUS_IO_TIMEOUT;
+    }
+}
+#include "../wdi/scan.c"
+
+static void test_wdi_scan(struct brcm_wifi *w)
+{
+    const NTSTATUS expected[] = {STATUS_SUCCESS, STATUS_IO_TIMEOUT, STATUS_CANCELLED, STATUS_DEVICE_NOT_CONNECTED,
+                                 STATUS_IO_TIMEOUT};
+    struct adapter a = {w};
+    struct command c = {&a, FALSE};
+    test_command = &c;
+    for (unsigned i = 0; i < RTL_NUMBER_OF(expected); ++i) {
+        scenario = (enum scan_case)i;
+        c.cancelled = FALSE;
+        polls = 0;
+        assert(brcm_scan_run(&c, FALSE, NULL, 0, check_bss) == expected[i]);
+        assert(brcm_wifi_scan_status(w) == expected[i]);
+        assert(polls == (scenario == SCAN_QUIET ? 60u : 1u));
+    }
+    test_command = NULL;
+}
+
 int main(void)
 {
     struct brcm_usb usb = {0};
@@ -366,14 +427,14 @@ int main(void)
         ULONG visited = 0;
         assert(NT_SUCCESS(brcm_wifi_visit_bss(w, check_bss, &visited)) && visited == 1);
         assert(brcm_wifi_scan(w, TRUE, NULL, 1) == STATUS_INVALID_PARAMETER);
-        brcm_wifi_end_scan(w);
+        brcm_wifi_end_scan(w, STATUS_CANCELLED);
         assert(brcm_wifi_scan_status(w) == STATUS_CANCELLED);
         assert(NT_SUCCESS(brcm_wifi_scan(w, TRUE, (const UCHAR *)"test", 4)));
         assert(brcm_wifi_scan_status(w) == STATUS_PENDING);
         struct brcm_escan_request probe;
         memcpy(&probe, usb.sent.payload + sizeof("escan"), sizeof(probe));
         assert(probe.scan_type == 1 && probe.ssid.length == 4 && !memcmp(probe.ssid.bytes, "test", 4));
-        brcm_wifi_end_scan(w);
+        brcm_wifi_end_scan(w, STATUS_CANCELLED);
         assert(brcm_wifi_scan_status(w) == STATUS_CANCELLED);
         assert(NT_SUCCESS(brcm_wifi_scan(w, FALSE, NULL, 0)));
         assert(usb.scan_id != probe.sync_id);
@@ -404,7 +465,7 @@ int main(void)
     assert(brcm_wifi_scan_status(w) == STATUS_CANCELLED);
     assert(brcm_wifi_oid(w, TRUE, OID_802_11_BSSID_LIST_SCAN, NULL, 0, &used, &needed) == NDIS_STATUS_SUCCESS);
     assert(!usb.radio_mask && usb.scan_id != interrupted && brcm_wifi_scan_status(w) == STATUS_PENDING);
-    brcm_wifi_end_scan(w);
+    brcm_wifi_end_scan(w, STATUS_CANCELLED);
     usb.reject_disassoc = FALSE;
     check_wzc_capabilities(w, &usb);
     value = Ndis802_11AuthModeWPA2PSK;
@@ -514,7 +575,8 @@ int main(void)
     frame = packet;
     length = 26;
     assert(brcm_wifi_rx(w, &frame, &length, &link, &changed) && frame == packet + 12 && length == 14);
+    test_wdi_scan(w);
     brcm_wifi_close(w);
-    puts("BCDC, escan, OIDs, CCMP key mapping, reset, and RX framing passed.");
+    puts("BCDC, escan, OIDs, CCMP key mapping, reset, RX framing and WDI scan completion passed.");
     return 0;
 }

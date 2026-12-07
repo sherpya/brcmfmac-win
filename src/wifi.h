@@ -44,7 +44,7 @@ NTSTATUS brcm_wifi_assoc_frames(struct brcm_wifi *wifi, struct brcm_assoc_frames
 #define BRCMF_CCMP_KEY_SIZE 16
 NDIS_STATUS brcm_wifi_station_key(struct brcm_wifi *wifi, BOOLEAN add, BOOLEAN pairwise, ULONG id,
                                   const UCHAR peer[6], const UCHAR *material, ULONG length, const UCHAR *rsc);
-void brcm_wifi_end_scan(struct brcm_wifi *wifi);
+void brcm_wifi_end_scan(struct brcm_wifi *wifi, NTSTATUS reason);
 /* Called at PASSIVE_LEVEL with a stable view of the completed scan cache.
  * The callback must not re-enter the station or retain the pointers. */
 typedef NTSTATUS brcm_bss_visitor(void *context, const UCHAR bssid[6], ULONG frequency_khz, LONG rssi,

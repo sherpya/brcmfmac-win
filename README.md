@@ -129,6 +129,11 @@ Each distribution includes a single `LICENSES.txt` with the driver license, firm
 
 Build and test-sign the WDI driver once, then use the same package on both x64 test guests. The hardware results below identify the driver and OS builds used for each test.
 
+The WDI scan worker uses the same firmware scan deadline as the Windows 2000/XP miniport.
+Run `make ARCH=amd64 test-wifi` to exercise the WDI worker with a simulated adapter and USB input.
+The replay covers successful completion, a quiet receive queue, a late completion, task cancellation
+and adapter loss. The WDK build and guest tests below exercise the Windows WDI integration.
+
 ### Create a test certificate and sign the driver
 
 On the build machine, install Visual Studio with **Desktop development with C++** and matching Windows SDK and WDK builds. The tested toolchain uses VS 2026 and SDK/WDK build 28000 (kit directory `10.0.28000.0`). Open **Developer PowerShell for Visual Studio** in the repository root. [Microsoft WDK installation](https://learn.microsoft.com/en-us/windows-hardware/drivers/download-the-wdk)

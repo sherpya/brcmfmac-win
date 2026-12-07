@@ -4,7 +4,7 @@ Signature="$Windows NT$"
 Class=Net
 ClassGUID={4d36e972-e325-11ce-bfc1-08002be10318}
 Provider=%Provider%
-DriverVer=12/02/2026,0.2.3.7
+DriverVer=12/07/2026,0.2.3.8
 CatalogFile=brcmfmac.cat
 PnpLockdown=1
 

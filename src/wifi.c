@@ -582,10 +582,19 @@ static void add_bss(struct brcm_wifi *w, const UCHAR *data, ULONG length)
     ++w->scan_count;
 }
 
+static NTSTATUS scan_state_locked(struct brcm_wifi *w)
+{
+    if (w->scan_until && KeQueryInterruptTime() >= w->scan_until) {
+        w->scan_until = 0;
+        w->scan_status = STATUS_IO_TIMEOUT;
+    }
+    return w->scan_until ? STATUS_PENDING : w->scan_status;
+}
+
 static void escan_event(struct brcm_wifi *w, ULONG status, const UCHAR *data, ULONG length)
 {
     lock_state(w);
-    if (!w->scan_until || (length >= 12 && get_le16(data + 8) != w->scan_id))
+    if (scan_state_locked(w) != STATUS_PENDING || (length >= 12 && get_le16(data + 8) != w->scan_id))
         goto done;
     if (status == 8) { /* BRCMF_E_STATUS_PARTIAL */
         if (length >= 12 && get_le32(data) <= length && get_le32(data) >= 12 && get_le16(data + 10) == 1)
@@ -604,20 +613,18 @@ NTSTATUS brcm_wifi_scan_status(struct brcm_wifi *w)
 {
     NTSTATUS status;
     lock_state(w);
-    if (w->scan_until && KeQueryInterruptTime() >= w->scan_until) {
-        w->scan_until = 0;
-        w->scan_status = STATUS_IO_TIMEOUT;
-    }
-    status = w->scan_until ? STATUS_PENDING : w->scan_status;
+    status = scan_state_locked(w);
     KeReleaseMutex(&w->state_lock, FALSE);
     return status;
 }
 
-void brcm_wifi_end_scan(struct brcm_wifi *w)
+void brcm_wifi_end_scan(struct brcm_wifi *w, NTSTATUS reason)
 {
     lock_state(w);
-    w->scan_until = 0;
-    w->scan_status = STATUS_CANCELLED;
+    if (w->scan_until) {
+        w->scan_until = 0;
+        w->scan_status = reason;
+    }
     KeReleaseMutex(&w->state_lock, FALSE);
 }
 

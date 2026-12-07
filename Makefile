@@ -166,7 +166,7 @@ WINE ?= wine64
 test-wifi: $(OBJ)/wifi-replay.exe
 	WINEDEBUG=-all $(WINE) "$<"
 
-$(OBJ)/wifi-replay.exe: tests/wifi-replay.c src/wifi.c src/wifi.h src/usb.h src/fwproto.h $(DDK_HDR) Makefile
+$(OBJ)/wifi-replay.exe: tests/wifi-replay.c wdi/scan.c wdi/scan.h wdi/adapter.h src/wifi.c src/wifi.h src/usb.h src/fwproto.h $(DDK_HDR) Makefile
 	$(KCC) $(KCPPFLAGS) -std=gnu11 -O2 -Wall -Wextra -D_AMD64_=1 \
 		-mnop-fun-dllimport -iquote src "$<" -o "$@"
 endif

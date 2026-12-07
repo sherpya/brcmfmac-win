@@ -7,7 +7,6 @@ NTSTATUS brcm_scan_run(struct command *c, BOOLEAN passive, const UCHAR *ssid, UC
                        brcm_bss_visitor *visit)
 {
     struct adapter *a = c->adapter;
-    const ULONGLONG deadline = KeQueryInterruptTime() + 15ULL * 10000000;
     NTSTATUS status = brcm_wifi_scan(a->wifi, passive, ssid, ssid_length);
     brcm_trace_scan(c, "FirmwareRequestReturned", status);
     if (!NT_SUCCESS(status))
@@ -18,23 +17,17 @@ NTSTATUS brcm_scan_run(struct command *c, BOOLEAN passive, const UCHAR *ssid, UC
             status = STATUS_CANCELLED;
             break;
         }
-        if (KeQueryInterruptTime() >= deadline) {
-            status = STATUS_IO_TIMEOUT;
-            break;
-        }
-        status = brcm_poll(a, 250, 0, &unused);
-        if (status == STATUS_IO_TIMEOUT)
-            continue;
-        if (!NT_SUCCESS(status))
-            break;
         status = brcm_wifi_scan_status(a->wifi);
         if (status != STATUS_PENDING)
+            break;
+        status = brcm_poll(a, 250, 0, &unused);
+        if (status != STATUS_IO_TIMEOUT && !NT_SUCCESS(status))
             break;
     }
     brcm_trace_scan(c, "ScanWaitEnded", status);
     if (NT_SUCCESS(status))
         status = brcm_wifi_visit_bss(a->wifi, visit, c);
     else
-        brcm_wifi_end_scan(a->wifi);
+        brcm_wifi_end_scan(a->wifi, status);
     return status;
 }

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: ISC */
-#pragma once
+#ifndef BRCM_WDI_ADAPTER_H
+#define BRCM_WDI_ADAPTER_H
 #include <ndis.h>
 #include <dot11wdi.h>
 #include <wditypes.hpp>
@@ -93,3 +94,5 @@ void brcm_trace_signal(ULONG expected, ULONG direction, ULONG tlv, ULONG size, U
 void brcm_trace_assoc_frames(const struct brcm_assoc_frames *frames, NTSTATUS status);
 void brcm_trace_candidate(const WDI_CONNECT_BSS_ENTRY_CONTAINER *b, ULONG allowed, ULONG denied,
                           BOOLEAN address_ok, BOOLEAN security_ok, NTSTATUS status);
+
+#endif /* BRCM_WDI_ADAPTER_H */
