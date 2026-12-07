@@ -166,8 +166,8 @@ APIs when supporting multiple Windows 11 releases. [WiFiCx architecture][wificx]
 - **Firmware package.** For Windows 10 22H2 and Windows 11, package the firmware alongside the modern driver
   in the Driver Store using DIRID 13. Resolve the driver's image directory at runtime, then open the packaged
   file and use the existing TRX checks and RAM download protocol. The driver-store guidance describes
-  `IoGetDriverDirectory` with `DriverDirectoryImage`. Feed the firmware and its notices into the catalogued
-  package and test cold attachment after a complete power loss. [Driver Store file access][store] ·
+  `IoGetDriverDirectory` with `DriverDirectoryImage`. Include the firmware in the driver catalog, ship
+  `LICENSES.txt` in the distribution directory and test cold attachment after a complete power loss. [Driver Store file access][store] ·
   [Package isolation][isolation] · [Microsoft USB driver samples][usb-samples]
 - **Installation and signing.** Validate the INF with InfVerif, generate the target catalog with Inf2Cat and
   test-sign the package for a dedicated guest. Install using `pnputil /add-driver brcmfmac.inf /install`.

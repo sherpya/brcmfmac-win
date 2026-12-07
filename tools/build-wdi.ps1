@@ -56,9 +56,11 @@ if (!$cert.HasPrivateKey) { throw 'The signing certificate needs a private key.'
 # Use a fresh directory per build so failed signing never replaces a usable package.
 $stage = Join-Path $out ('package-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory $stage | Out-Null
-Copy-Item "$out\brcmfmacwdi.sys","$root\wdi\brcmfmac.inf","$fw\brcmfmac43143.bin",
-    "$fw\BCM43143-NOTICE.txt","$fw\LICENCE.broadcom_bcm43xx" -Destination $stage
-Copy-Item "$root\LICENSE" "$stage\brcmfmac-win-LICENSE.txt"
+Copy-Item "$out\brcmfmacwdi.sys","$root\wdi\brcmfmac.inf","$fw\brcmfmac43143.bin" -Destination $stage
+$notices = foreach ($path in @("$root\LICENSE", "$fw\BCM43143-NOTICE.txt", "$fw\LICENCE.broadcom_bcm43xx")) {
+    [IO.File]::ReadAllText($path) -replace '\r?\n', "`r`n"
+}
+[IO.File]::WriteAllText("$stage\LICENSES.txt", ($notices -join "`r`n"), [Text.Encoding]::UTF8)
 $sign = "$kit\bin\$KitVersion\x64\signtool.exe"
 $signArgs = @('sign','/fd','SHA256','/s','My','/sha1',$cert.Thumbprint)
 Invoke-Tool $sign ($signArgs + "$stage\brcmfmacwdi.sys")

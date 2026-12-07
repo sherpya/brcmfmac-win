@@ -109,6 +109,8 @@ The legacy NDIS/USB layout was compared with ages2001's RLTKLANT. The MinGW cros
 
 The driver source uses the ISC license. The 397312-byte firmware is included unmodified from linux-firmware release 20250211 under Broadcom's firmware agreement. The firmware notice, agreement and SHA-256 digest are in `packaging/firmware/`. [Driver license](LICENSE) · [Firmware provenance](packaging/firmware/BCM43143-NOTICE.txt) · [Firmware license](packaging/firmware/LICENCE.broadcom_bcm43xx)
 
+Each distribution includes a single `LICENSES.txt` with the driver license, firmware notice and full Broadcom agreement. This file stays in the distribution directory. Include it when redistributing the driver and firmware, including copies exported from the Windows Driver Store.
+
 ## Windows 10 and Windows 11
 
 Build and test-sign the WDI driver once, then use the same package on both x64 test guests. The hardware results below identify the driver and OS builds used for each test.
@@ -139,7 +141,7 @@ msbuild wdi\brcmfmac.proj /p:Platform=x64 "/p:CertificateThumbprint=$($cert.Thum
 
 The project builds the SYS and PDB, validates the INF with InfVerif, signs the SYS, generates the catalog with Inf2Cat and signs the catalog. For a kit installed outside the default location, add `"/p:KitRoot=..."` pointing to the directory containing `Include`, `Lib`, `bin` and `tools`.
 
-Use the directory printed after **Signed package** in the build output (`build\wdi\package-*`). Copy that entire directory to each guest. It contains the SYS, INF, CAT, firmware, license notices and `brcmfmac-test.cer`, the public certificate used to verify this build. The matching PDB stays alongside the package directory on the build machine. The test guests only need Windows' built-in installation tools.
+Use the directory printed after **Signed package** in the build output (`build\wdi\package-*`). Copy that entire directory to each guest. It contains the SYS, INF, CAT, firmware, `LICENSES.txt` and `brcmfmac-test.cer`, the public certificate used to verify this build. The matching PDB stays alongside the package directory on the build machine. The test guests only need Windows' built-in installation tools.
 
 ### Prepare the test VM
 
@@ -161,7 +163,7 @@ $pkg = Read-Host 'Full path to the copied package directory'
 Set-Location -LiteralPath $pkg
 ```
 
-Trust the package's public certificate in the guest, check both signatures, then install the INF with the dongle attached. Windows stages the firmware and its notices alongside the driver in the Driver Store. Save the **Published Name** (`oemNN.inf`) printed by PnPUtil for removal. [Test certificate installation](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/installing-a-test-certificate-on-a-test-computer) · [PnPUtil commands](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax)
+Trust the package's public certificate in the guest, check both signatures, then install the INF with the dongle attached. Windows stages the firmware alongside the driver in the Driver Store. Save the **Published Name** (`oemNN.inf`) printed by PnPUtil for removal. [Test certificate installation](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/installing-a-test-certificate-on-a-test-computer) · [PnPUtil commands](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax)
 
 ```powershell
 $cert = Import-Certificate -FilePath .\brcmfmac-test.cer -CertStoreLocation Cert:\LocalMachine\Root

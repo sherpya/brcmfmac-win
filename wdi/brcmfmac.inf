@@ -54,9 +54,6 @@ DriverFiles=13
 [DriverFiles]
 brcmfmacwdi.sys
 brcmfmac43143.bin
-BCM43143-NOTICE.txt
-LICENCE.broadcom_bcm43xx
-brcmfmac-win-LICENSE.txt
 
 [SourceDisksNames]
 1=%Disk%
@@ -64,9 +61,6 @@ brcmfmac-win-LICENSE.txt
 [SourceDisksFiles]
 brcmfmacwdi.sys=1
 brcmfmac43143.bin=1
-BCM43143-NOTICE.txt=1
-LICENCE.broadcom_bcm43xx=1
-brcmfmac-win-LICENSE.txt=1
 
 [Strings]
 Provider="brcmfmac-win"

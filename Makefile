@@ -66,8 +66,8 @@ PKG := $(BUILD)/package
 SYMBOLS := $(BUILD)/brcmfmac.debug.sys
 MAP := $(BUILD)/brcmfmac.map
 FIRMWARE := packaging/firmware
-FW_FILES := brcmfmac43143.bin LICENCE.broadcom_bcm43xx BCM43143-NOTICE.txt
-PKG_FILES := $(addprefix $(PKG)/,brcmfmac.inf brcmfmac.sys brcmfmac-win-LICENSE.txt $(FW_FILES))
+NOTICE_SOURCES := LICENSE $(FIRMWARE)/BCM43143-NOTICE.txt $(FIRMWARE)/LICENCE.broadcom_bcm43xx
+PKG_FILES := $(addprefix $(PKG)/,brcmfmac.inf brcmfmac.sys brcmfmac43143.bin LICENSES.txt)
 ZIP := $(BUILD)/brcmfmac-win-$(TARGET_OS)-$(ARCH).zip
 SOURCES := miniport usb wifi
 OBJECTS := $(addprefix $(OBJ)/,$(addsuffix .o,$(SOURCES)))
@@ -103,7 +103,10 @@ $(ZIP): $(PKG_FILES) tools/archive-package.py Makefile $(OBJ)/epoch | package
 	$(PYTHON) tools/archive-package.py "$@" $(PKG_FILES)
 
 package: $(PKG_FILES) $(MAP)
-	cd "$(PKG)" && sha256sum --check "$(abspath $(FIRMWARE)/SHA256SUMS)"
+	cd "$(FIRMWARE)" && sha256sum --check SHA256SUMS
+	cmp "$(FIRMWARE)/brcmfmac43143.bin" "$(PKG)/brcmfmac43143.bin"
+	$(WINDOWS_NOTICES) | cmp - "$(PKG)/LICENSES.txt"
+	$(RM) "$(PKG)/brcmfmac-win-LICENSE.txt" "$(PKG)/BCM43143-NOTICE.txt" "$(PKG)/LICENCE.broadcom_bcm43xx"
 	$(PYTHON) tools/check-driver.py "$(PKG)/brcmfmac.sys" "$(ARCH)" "$(TARGET_OS)"
 
 $(OBJ) $(PKG) $(OBJ)/ddk:
@@ -133,10 +136,14 @@ $(PKG)/brcmfmac.sys: $(SYMBOLS) | $(PKG)
 $(PKG)/brcmfmac.inf: packaging/brcmfmac.inf.in Makefile | $(PKG)
 	sed -e 's/@MODEL_LIST@/$(MODEL_LIST)/g; s/@MODEL_SUFFIX@/$(MODEL_SUFFIX)/g' -e 's/$$/\r/' "$<" > "$@"
 
-$(PKG)/brcmfmac-win-LICENSE.txt: LICENSE | $(PKG)
-	cp "$<" "$@"
+# A UTF-8 BOM lets Windows 2000 Notepad recognize the Broadcom agreement.
+WINDOWS_NOTICES = LC_ALL=C awk 'BEGIN { printf "\357\273\277"; ORS = "\r\n" } \
+	FNR == 1 && NR > 1 { print "" } { sub(/\r$$/, ""); print }' $(NOTICE_SOURCES)
 
-$(addprefix $(PKG)/,$(FW_FILES)): $(PKG)/%: $(FIRMWARE)/% | $(PKG)
+$(PKG)/LICENSES.txt: $(NOTICE_SOURCES) Makefile | $(PKG)
+	$(WINDOWS_NOTICES) > "$@"
+
+$(PKG)/brcmfmac43143.bin: $(FIRMWARE)/brcmfmac43143.bin | $(PKG)
 	cp "$<" "$@"
 
 .PHONY: xp-scan
