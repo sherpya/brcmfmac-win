@@ -4,7 +4,7 @@ Signature="$Windows NT$"
 Class=Net
 ClassGuid={4D36E972-E325-11CE-BFC1-08002BE10318}
 Provider=%Provider%
-DriverVer=12/07/2026,0.1.2.2
+DriverVer=12/07/2026,0.1.2.3
 
 [Manufacturer]
 #if defined(BRCM_X86) && defined(BRCM_AMD64)

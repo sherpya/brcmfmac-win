@@ -417,6 +417,7 @@ NTSTATUS brcm_wifi_reset(struct brcm_wifi *w)
     InterlockedExchange(&w->linked, 0);
     InterlockedExchange(&w->pairwise_key, 0);
     ++w->scan_id;
+    w->scan_status = STATUS_CANCELLED;
     w->scan_until = 0;
     w->scan_bytes = w->scan_count = 0;
     KeReleaseMutex(&w->state_lock, FALSE);
@@ -505,7 +506,10 @@ NTSTATUS brcm_wifi_scan(struct brcm_wifi *w, BOOLEAN passive, const UCHAR *ssid,
     status = iovar(w, TRUE, "escan", &req, sizeof(req));
     if (!NT_SUCCESS(status)) {
         lock_state(w);
-        w->scan_until = 0;
+        if (w->scan_id == req.sync_id && w->scan_until) {
+            w->scan_status = status;
+            w->scan_until = 0;
+        }
         KeReleaseMutex(&w->state_lock, FALSE);
     }
     return status;
@@ -600,6 +604,10 @@ NTSTATUS brcm_wifi_scan_status(struct brcm_wifi *w)
 {
     NTSTATUS status;
     lock_state(w);
+    if (w->scan_until && KeQueryInterruptTime() >= w->scan_until) {
+        w->scan_until = 0;
+        w->scan_status = STATUS_IO_TIMEOUT;
+    }
     status = w->scan_until ? STATUS_PENDING : w->scan_status;
     KeReleaseMutex(&w->state_lock, FALSE);
     return status;

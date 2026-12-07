@@ -179,7 +179,7 @@ static NDIS_STATUS query_oid(struct adapter *a, struct oid_request *r)
         value = TX_BATCH;
         break;
     case OID_GEN_VENDOR_DRIVER_VERSION:
-        value = 0x00010202;
+        value = 0x00010203;
         break;
     case OID_802_3_CURRENT_ADDRESS:
     case OID_802_3_PERMANENT_ADDRESS:

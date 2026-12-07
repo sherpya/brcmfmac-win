@@ -1,8 +1,8 @@
 #include <winver.h>
 
 1 VERSIONINFO
-FILEVERSION 0,1,2,2
-PRODUCTVERSION 0,1,2,2
+FILEVERSION 0,1,2,3
+PRODUCTVERSION 0,1,2,3
 FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
 FILEFLAGS VS_FF_PRERELEASE
 FILEOS VOS_NT_WINDOWS32
@@ -14,7 +14,7 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription", "BCM43143 USB Wireless LAN Miniport\0"
-            VALUE "FileVersion", "0.1.2.2\0"
+            VALUE "FileVersion", "0.1.2.3\0"
             VALUE "InternalName", "brcmfmac\0"
             VALUE "LegalCopyright", "Copyright (c) 2026 Gianluigi Tiesi <sherpya@gmail.com>\0"
 #ifdef _WIN64
@@ -23,7 +23,7 @@ BEGIN
             VALUE "OriginalFilename", "brcmfmac.sys\0"
 #endif
             VALUE "ProductName", "brcmfmac-win\0"
-            VALUE "ProductVersion", "0.1.2.2\0"
+            VALUE "ProductVersion", "0.1.2.3\0"
         END
     END
     BLOCK "VarFileInfo"

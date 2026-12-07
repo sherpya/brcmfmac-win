@@ -10,7 +10,8 @@
 
 /* The amd64 DDK normally reads the kernel shared-data virtual address. */
 #undef KeQueryInterruptTime
-#define KeQueryInterruptTime() 1000000000ULL
+static ULONGLONG test_time = 1000000000ULL;
+#define KeQueryInterruptTime() test_time
 #include "wifi.c"
 
 void *NTAPI ExAllocatePoolWithTag(POOL_TYPE pool, SIZE_T length, ULONG tag)
@@ -490,7 +491,16 @@ int main(void)
     assert(brcm_wifi_oid(w, TRUE, OID_802_11_ADD_KEY, key, key->Length, &used, &needed) == 0);
     assert(usb.key.index == 2 && usb.key.flags == 2 && !usb.key.peer[0] && usb.key.algorithm == 4);
     assert(usb.key.iv_initialized && w->pairwise_key);
+    usb.deny_next = TRUE;
+    assert(brcm_wifi_scan(w, FALSE, NULL, 0) == STATUS_UNSUCCESSFUL);
+    assert(brcm_wifi_scan_status(w) == STATUS_UNSUCCESSFUL);
+    assert(NT_SUCCESS(brcm_wifi_scan(w, FALSE, NULL, 0)));
+    test_time += ESCAN_TIMEOUT_100NS;
+    assert(brcm_wifi_scan_status(w) == STATUS_IO_TIMEOUT);
+    assert(NT_SUCCESS(brcm_wifi_scan(w, FALSE, NULL, 0)));
+    assert(brcm_wifi_scan_status(w) == STATUS_PENDING);
     assert(NT_SUCCESS(brcm_wifi_reset(w)) && !w->linked && !w->pairwise_key && !w->scan_count);
+    assert(brcm_wifi_scan_status(w) == STATUS_CANCELLED);
     frame = packet;
     assert(!brcm_wifi_rx(w, &frame, &length, &link, &changed) && !changed);
     usb.deny_next = TRUE;
