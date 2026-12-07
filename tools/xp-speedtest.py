@@ -66,9 +66,10 @@ class SpeedTest(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bind", required=True, help="host LAN address reachable from the dongle")
+    parser.add_argument("--bind", default="0.0.0.0", help="IPv4 address to listen on (default: %(default)s)")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
     with ThreadingHTTPServer((args.bind, args.port), SpeedTest) as server:
-        print(f"Open http://{args.bind}:{server.server_port}/ in the test browser.", flush=True)
+        host = "<host-LAN-IP>" if args.bind == "0.0.0.0" else args.bind
+        print(f"Open http://{host}:{server.server_port}/ in the test browser.", flush=True)
         server.serve_forever()
