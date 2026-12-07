@@ -11,13 +11,12 @@ import pefile
 path = Path(sys.argv[1])
 arch = sys.argv[2]
 target = sys.argv[3] if len(sys.argv) > 3 else "xp"
+if target not in {"xp", "win2k"} or (target == "win2k" and arch != "i386"):
+    sys.exit(f"unsupported driver target: {target} {arch}")
 machine, magic, version = {
-    "i386": (0x14C, 0x10B, (5, 1)),
+    "i386": (0x14C, 0x10B, (5, 0)),
     "amd64": (0x8664, 0x20B, (5, 2)),
 }[arch]
-
-if target == "win2k":
-    version = (5, 0)
 
 pe = pefile.PE(str(path))
 coff = pe.FILE_HEADER
@@ -39,7 +38,7 @@ checks = {
 for label, valid in checks.items():
     if not valid:
         sys.exit(f"{path}: failed {label} check (imports: {', '.join(sorted(libraries))})")
-if target == "win2k":
+if arch == "i386":
     allowed = set(Path(__file__).with_name("win2k-sp4-imports.txt").read_text().splitlines())
     for module in pe.DIRECTORY_ENTRY_IMPORT:
         for symbol in module.imports:

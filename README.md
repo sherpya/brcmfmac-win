@@ -1,24 +1,32 @@
 # brcmfmac-win
 
-Wireless drivers for the Broadcom BCM43143 USB FullMAC adapter (`USB\VID_0A5C&PID_BD1E`). A cold adapter identifies itself as **Remote Download Wireless Adapter**. The project includes an NDIS 5.1 miniport for XP and an x64 WDI miniport tested on Windows 10 22H2 and Windows 11 build 26300.10075. [Windows 10 and 11 installation](#windows-10-and-windows-11) · [XP installation](#install-on-xp)
+Wireless drivers for the Broadcom BCM43143 USB FullMAC adapter (`USB\VID_0A5C&PID_BD1E`). A cold adapter identifies itself as **Remote Download Wireless Adapter**. Windows 2000 and XP share an x86 miniport. XP x64 uses an NDIS 5.1 miniport, and the x64 WDI miniport has been tested on Windows 10 22H2 and Windows 11 build 26300.10075. [Windows 2000 installation](#windows-2000-professional-sp4-x86) · [XP installation](#install-on-xp) · [Windows 10 and 11 installation](#windows-10-and-windows-11)
 
 The XP interface is designed for Wireless Zero Configuration in infrastructure mode on 2.4 GHz. It implements open networks and WPA2 with AES-CCMP. XP handles Personal or 802.1X authentication and the four-way handshake, then sends the resulting keys to the miniport. The driver implements network scans, link indications, signal and link-rate queries, and Ethernet packet delivery over USB. See **Validation** for the test coverage.
 
-## Cross-build the XP driver on Linux
+## Cross-build the Windows 2000 and XP driver on Linux
 
 Install GNU make 4.3 or later, MinGW-w64 GCC and binutils with the DDK headers, Python 3 and pefile. For example, on Debian:
 
 ```sh
 sudo apt install make gcc-mingw-w64 binutils-mingw-w64 python3-pefile
-make -j4 ARCH=all
+make -j4 ARCH=all archive
 ```
 
 | Target | Build command | Installation directory |
 | --- | --- | --- |
-| Windows XP SP3, 32-bit | `make` | `build/i386/package/` |
+| Windows 2000 SP4 x86, XP SP3 x86 and XP x64 SP2 | `make ARCH=all` | `build/package/` |
+| Windows 2000 SP4 and XP SP3, 32-bit | `make` | `build/i386/package/` |
 | Windows XP Professional x64 Edition SP2 | `make ARCH=amd64` | `build/amd64/package/` |
 
-Copy the **entire** installation directory for the target machine. Alternatively, `make -j4 ARCH=all archive` creates `build/i386/brcmfmac-win-xp-i386.zip` and `build/amd64/brcmfmac-win-xp-amd64.zip`. Extract the matching ZIP before selecting the INF. The unstripped `brcmfmac.debug.sys` and its matching `brcmfmac.map` are one directory above the package. The build prepares compatibility headers inside its output directory and checks the PE architecture, native subsystem, checksum, relocation table, imports and firmware digest. Building from this tree works offline once the toolchain is installed.
+Extract **`build/brcmfmac-win-2000-xp.zip`** and select `brcmfmac.inf` on any of the three systems.
+The INF installs `brcmfmac.sys` on x86 or `brcmfmac64.sys` on XP x64. Both use the service name
+`brcmfmac` and the same firmware file. XP x64 registers NDIS 5.1 only.
+
+The archive target also produces a ZIP under each architecture's build directory. Each contains the files and INF
+models for that architecture. The corresponding `brcmfmac.debug.sys` and `brcmfmac.map` stay under `build/i386/`
+or `build/amd64/`. The build checks the PE architecture, native subsystem, checksum, relocations, imports and
+firmware digest. It works offline once the toolchain is installed.
 
 To choose an output directory and repeat a build with a fixed PE timestamp:
 
@@ -28,12 +36,17 @@ make -j4 ARCH=all OUT=out SOURCE_DATE_EPOCH=1700000000
 
 ## Windows 2000 Professional SP4 x86
 
-Build the NDIS 5.0 package with `make -j4 TARGET_OS=win2k ARCH=i386 archive`.
-Extract `build/win2k/i386/brcmfmac-win-win2k-i386.zip` and select the INF in
-Device Manager with the BCM43143 passed through to the guest. The directory
-contains the firmware, driver and a disconnected scan probe. The unstripped SYS
-and link map remain alongside the package. Imports are checked against the
+Select the extracted INF in Device Manager with the BCM43143 passed through to the guest.
+To include the standalone disconnected scan probe, build with `make -j4 TARGET_OS=win2k ARCH=i386 archive`
+and extract `build/win2k/i386/brcmfmac-win-win2k-i386.zip`. Each x86 build checks imports against the
 symbols verified in the Windows 2000 SP4 x86 kernel, HAL, NDIS and USB libraries.
+
+Starting with 0.1.2.2, either x86 package installs on both Windows 2000 SP4 and XP SP3.
+Both contain the same `brcmfmac.sys` and `brcmfmac.inf`. Windows 2000 uses `[Devices]` and XP uses
+`[Devices.NTx86.5.1]` to select the same installation section.
+The miniport requests NDIS 5.1 first and retries once with NDIS 5.0 if NDIS rejects the version or characteristics.
+With kernel debug output enabled during driver load, look for `brcmfmac: registered NDIS 5.0 miniport` on
+Windows 2000 SP4 and `brcmfmac: registered NDIS 5.1 miniport` on XP SP3.
 
 **Keep the Windows Wireless Configuration service (`WZCSVC`) stopped while using `wzc2k`.**
 The wzc2k installer stops and disables it system-wide. This also disables native wired 802.1X
@@ -80,6 +93,7 @@ remain available while the USB worker is busy.
 
 | Test | Result |
 | --- | --- |
+| Cold start with the combined 0.1.2.2 package | The same ZIP and INF worked on Windows 2000 SP4 x86, XP SP3 x86 and XP Professional x64 SP2. The tester physically unplugged the BCM43143 between guest tests. The Linux host had no BCM43143 firmware installed, so each guest loaded the firmware from the package. |
 | Connection and recovery on XP x86 and x64 with 0.1.1.1 | The tester exercised the physical dongle on both architectures, including idle periods, guest restarts, disabling and enabling the adapter, and hot removal and reinsertion. After reinsertion, XP installed the driver again and prompted for the Wi-Fi passphrase. |
 | Cold start in XP SP3 x86, physical BCM43143 through QEMU EHCI | Windows installed the INF, transferred 397312 firmware bytes in 265 USB writes, received the postboot response and reported Device Manager problem code 0. |
 | Network discovery in XP SP3 x86 | A scan through the XP NDIS interface returned 14 valid BSS records, including 13 with RSN information. The adapter remained disconnected. |

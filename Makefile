@@ -17,43 +17,48 @@ export SOURCE_DATE_EPOCH
 .DELETE_ON_ERROR:
 
 ifeq ($(ARCH),all)
+PKG := $(OUT)/package
+PKG_FILES := $(addprefix $(PKG)/,brcmfmac.inf brcmfmac.sys brcmfmac64.sys brcmfmac43143.bin LICENSES.txt)
 .PHONY: package archive xp-scan i386 amd64
-package archive xp-scan: i386 amd64
+package: i386 amd64 $(PKG)/brcmfmac.inf
+	cp "$(OUT)/i386/package/brcmfmac.sys" "$(OUT)/amd64/package/brcmfmac64.sys" \
+		"$(OUT)/i386/package/brcmfmac43143.bin" "$(OUT)/i386/package/LICENSES.txt" "$(PKG)/"
+archive: package
+	$(PYTHON) tools/archive-package.py "$(OUT)/brcmfmac-win-2000-xp.zip" $(PKG_FILES)
+xp-scan: i386 amd64
 i386 amd64:
 	+$(MAKE) ARCH=$@ $(or $(filter package archive xp-scan,$(MAKECMDGOALS)),package)
+$(PKG):
+	mkdir -p "$@"
 else
 
 ifeq ($(ARCH),i386)
 TRIPLE := i686-w64-mingw32
 ARCH_CFLAGS := -march=i586 -mtune=generic -fno-asynchronous-unwind-tables -D_X86_=1
 ENTRY := _DriverEntry@8
-MINOR := 1
+MINOR := 0
+SCAN_MINOR := 1
 NTDDI := 0x05010300
 WINVER := 0x0501
-TARGET := NTx86.5.1
+DRIVER := brcmfmac.sys
 else ifeq ($(ARCH),amd64)
 TRIPLE := x86_64-w64-mingw32
 ARCH_CFLAGS := -mno-red-zone -D_AMD64_=1
 ENTRY := DriverEntry
 MINOR := 2
+SCAN_MINOR := 2
 NTDDI := 0x05020200
 WINVER := 0x0502
-TARGET := NTamd64.5.2
+DRIVER := brcmfmac64.sys
 else
 $(error ARCH must be i386, amd64 or all)
 endif
 
-NDIS_MODEL := NDIS51_MINIPORT
+SCAN_WINVER := $(WINVER)
 BUILD := $(OUT)/$(ARCH)
-MODEL_LIST := ,$(TARGET)
-MODEL_SUFFIX := .$(TARGET)
 ifeq ($(TARGET_OS),win2k)
-MINOR := 0
-NTDDI := 0x05000400
-WINVER := 0x0500
-NDIS_MODEL := NDIS50_MINIPORT
-MODEL_LIST :=
-MODEL_SUFFIX :=
+SCAN_MINOR := 0
+SCAN_WINVER := 0x0500
 BUILD := $(OUT)/win2k/i386
 endif
 
@@ -67,13 +72,14 @@ SYMBOLS := $(BUILD)/brcmfmac.debug.sys
 MAP := $(BUILD)/brcmfmac.map
 FIRMWARE := packaging/firmware
 NOTICE_SOURCES := LICENSE $(FIRMWARE)/BCM43143-NOTICE.txt $(FIRMWARE)/LICENCE.broadcom_bcm43xx
-PKG_FILES := $(addprefix $(PKG)/,brcmfmac.inf brcmfmac.sys brcmfmac43143.bin LICENSES.txt)
+PKG_FILES := $(addprefix $(PKG)/,brcmfmac.inf $(DRIVER) brcmfmac43143.bin LICENSES.txt)
 ZIP := $(BUILD)/brcmfmac-win-$(TARGET_OS)-$(ARCH).zip
 SOURCES := miniport usb wifi
 OBJECTS := $(addprefix $(OBJ)/,$(addsuffix .o,$(SOURCES)))
 DDK_HDR := $(OBJ)/ddk/ndis.h
 
-KCPPFLAGS := -DNDIS_MINIPORT_DRIVER -D$(NDIS_MODEL) -DNDIS_WDM=1 \
+# Both x86 packages use the NDIS 5.1 headers and link for NT 5.0.
+KCPPFLAGS := -DNDIS_MINIPORT_DRIVER -DNDIS51_MINIPORT -DNDIS_WDM=1 \
 	-D_WIN32_WINNT=$(WINVER) -DNTDDI_VERSION=$(NTDDI) -DNTDDI_WINVISTA=NTDDI_VISTA \
 	-isystem $(OBJ)/ddk -isystem $(DDK)
 KCFLAGS := -std=gnu11 -O2 -g -Wall -Wextra -Werror=implicit-function-declaration \
@@ -107,7 +113,10 @@ package: $(PKG_FILES) $(MAP)
 	cmp "$(FIRMWARE)/brcmfmac43143.bin" "$(PKG)/brcmfmac43143.bin"
 	$(WINDOWS_NOTICES) | cmp - "$(PKG)/LICENSES.txt"
 	$(RM) "$(PKG)/brcmfmac-win-LICENSE.txt" "$(PKG)/BCM43143-NOTICE.txt" "$(PKG)/LICENCE.broadcom_bcm43xx"
-	$(PYTHON) tools/check-driver.py "$(PKG)/brcmfmac.sys" "$(ARCH)" "$(TARGET_OS)"
+ifeq ($(ARCH),amd64)
+	$(RM) "$(PKG)/brcmfmac.sys"
+endif
+	$(PYTHON) tools/check-driver.py "$(PKG)/$(DRIVER)" "$(ARCH)" "$(TARGET_OS)"
 
 $(OBJ) $(PKG) $(OBJ)/ddk:
 	mkdir -p "$@"
@@ -130,11 +139,8 @@ $(SYMBOLS) $(MAP) &: $(OBJECTS) $(NDIS_COMPAT) $(OBJ)/version.o $(OBJ)/epoch Mak
 		-o "$(abspath $(SYMBOLS))" $(notdir $(OBJECTS)) version.o \
 		$(notdir $(NDIS_COMPAT)) -lndis -lusbd -lntoskrnl -lhal -lgcc
 
-$(PKG)/brcmfmac.sys: $(SYMBOLS) | $(PKG)
+$(PKG)/$(DRIVER): $(SYMBOLS) | $(PKG)
 	$(CROSS)objcopy --strip-all "$<" "$@"
-
-$(PKG)/brcmfmac.inf: packaging/brcmfmac.inf.in Makefile | $(PKG)
-	sed -e 's/@MODEL_LIST@/$(MODEL_LIST)/g; s/@MODEL_SUFFIX@/$(MODEL_SUFFIX)/g' -e 's/$$/\r/' "$<" > "$@"
 
 # A UTF-8 BOM lets Windows 2000 Notepad recognize the Broadcom agreement.
 WINDOWS_NOTICES = LC_ALL=C awk 'BEGIN { printf "\357\273\277"; ORS = "\r\n" } \
@@ -150,8 +156,8 @@ $(PKG)/brcmfmac43143.bin: $(FIRMWARE)/brcmfmac43143.bin | $(PKG)
 xp-scan: $(BUILD)/xp-scan.exe
 
 $(BUILD)/xp-scan.exe: tests/xp-scan.c Makefile $(OBJ)/epoch
-	$(KCC) -std=gnu11 -Wall -Wextra -Os -s -D_WIN32_WINNT=$(WINVER) -DWINVER=$(WINVER) \
-		-Wl,--subsystem,console:5.$(MINOR),--major-os-version,5,--minor-os-version,$(MINOR),--insert-timestamp \
+	$(KCC) -std=gnu11 -Wall -Wextra -Os -s -D_WIN32_WINNT=$(SCAN_WINVER) -DWINVER=$(SCAN_WINVER) \
+		-Wl,--subsystem,console:5.$(SCAN_MINOR),--major-os-version,5,--minor-os-version,$(SCAN_MINOR),--insert-timestamp \
 		"$<" -lsetupapi -ladvapi32 -o "$@"
 
 ifeq ($(ARCH),amd64)
@@ -167,3 +173,11 @@ endif
 
 -include $(OBJECTS:.o=.d)
 endif
+
+INF_FLAGS_i386 := -DBRCM_X86
+INF_FLAGS_amd64 := -DBRCM_AMD64
+INF_FLAGS_all := $(INF_FLAGS_i386) $(INF_FLAGS_amd64)
+$(PKG)/brcmfmac.inf: packaging/brcmfmac.inf.in Makefile | $(PKG)
+	$(or $(KCC),i686-w64-mingw32-gcc) -E -x c -P -traditional-cpp -undef -nostdinc $(INF_FLAGS_$(ARCH)) "$<" -o "$@.tmp"
+	sed 's/$$/\r/' "$@.tmp" > "$@"
+	$(RM) "$@.tmp"

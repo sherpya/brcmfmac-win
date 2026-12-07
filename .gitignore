@@ -1,5 +1,7 @@
 /build/
 /out/
+# Local hardware diagnostics and third-party driver packages
+/testing/
 /tracing/
 /.serena/
 .ruff_cache/

@@ -57,8 +57,10 @@ interoperability references. [Project license](LICENSE) · [Firmware notice](pac
 ## Windows 2000 SP4
 
 The x86 target and disconnected scan probe are available via
-`make TARGET_OS=win2k archive`. The miniport registers NDIS 5.0 and each imported
-symbol is checked against the SP4 export baseline. The independent wzc2k package
+`make TARGET_OS=win2k archive`. Starting with 0.1.2.2 the x86 miniport is shared
+with XP and negotiates NDIS 5.1 or 5.0 at load time. The combined package passed cold-start tests on
+Windows 2000 SP4 x86, XP SP3 x86 and XP x64 SP2. Its INF selects a separate NDIS 5.1 image on XP x64.
+Each x86 import is checked against the SP4 export baseline. The independent wzc2k package
 uses a user-mode LiberNT RSNA supplicant and a native NDIS 5.0 protocol to carry
 EAPOL frames and key OIDs. [Build and VM smoke test](README.md#windows-2000-professional-sp4-x86)
 
@@ -67,12 +69,11 @@ Wireless Configuration service supplies the Microsoft 802.1X client for both wir
 and wireless networks. The wzc2k installer disables the service machine-wide and
 restores its original startup type and running state on uninstall. [Microsoft KB 313664][win2k-8021x]
 
-1. **Validate the x86 NDIS 5.0 target.** The XP build selects the XP DDK definitions, PE subsystem 5.1
-   and `NTx86.5.1` models section. Register the target-sized miniport characteristics and review the XP
-   cancel-send, PnP notification and shutdown callbacks. Preserve pending-send completion and unplug cleanup
-   through the mechanisms available on 2000. Add an undecorated Models section for pre-XP SetupAPI. Use the
-   per-target PE checker to compare *individual* imports with exports from SP4, including the USB library,
-   kernel file APIs and thread routines. The existing checker validates imported library names and XP versions.
+1. **Test x86 registration and removal.** Both systems use the same PE 5.0 image and INF. Windows 2000
+   uses the undecorated Models section and XP selects `Devices.NTx86.5.1`. Both point to `Adapter.NT`.
+   Verify NDIS 5.0 registration on SP4 and 5.1 on XP SP3. Test unplug during
+   traffic on both systems. On 2000 the USB receive worker detects removal and the miniport registers shutdown
+   separately for each adapter. XP supplies cancel-send, PnP notification and shutdown callbacks through NDIS 5.1.
    [Makefile](Makefile) · [XP PE checker](tools/check-driver.py) · [Microsoft INF rules][inf-models] ·
    [Working Windows 2000 USB Ethernet INF][inf-2000]
 2. **Bring up USB and scan before starting a supplicant.** Microsoft describes a WDM lower edge under an NDIS
